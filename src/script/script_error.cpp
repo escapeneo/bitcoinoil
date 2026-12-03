@@ -111,6 +111,10 @@ std::string ScriptErrorString(const ScriptError serror)
             return "OP_CHECKMULTISIG(VERIFY) is not available in tapscript";
         case SCRIPT_ERR_TAPSCRIPT_MINIMALIF:
             return "OP_IF/NOTIF argument must be minimal in tapscript";
+        case SCRIPT_ERR_P2MR_WRONG_CONTROL_SIZE:
+            return "Invalid P2MR control block size";
+        case SCRIPT_ERR_P2MR_BAD_CONTROL_BYTE:
+            return "Invalid P2MR control byte (low bit must be 1)";
         case SCRIPT_ERR_OP_CODESEPARATOR:
             return "Using OP_CODESEPARATOR in non-witness script";
         case SCRIPT_ERR_SIG_FINDANDDELETE:
