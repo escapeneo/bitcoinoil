@@ -271,6 +271,7 @@ BITCOINOIL_CORE_H = \
   script/miniscript.h \
   script/pubkeyprovider.h \
   script/sigcache.h \
+  script/p2mr.h \
   script/sign.h \
   script/signingprovider.h \
   script/standard.h \
@@ -789,6 +790,7 @@ libbitcoinoil_common_a_SOURCES = \
   script/address.cpp \
   script/descriptor.cpp \
   script/miniscript.cpp \
+  script/p2mr.cpp \
   script/sign.cpp \
   script/signingprovider.cpp \
   script/standard.cpp \
