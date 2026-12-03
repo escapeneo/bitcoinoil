@@ -10,6 +10,8 @@
 #include <wallet/scriptpubkeyman.h>
 
 #include <map>
+#include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -37,9 +39,15 @@ public:
     //! The id under which the (single) manager is registered in the wallet.
     static uint256 ManagerID();
 
-    //! Create the secret and the first keys. Fails if already set up or if the wallet is locked.
+    //! Create the secret and the first keys, in one database transaction. Fails if the wallet is locked or
+    //! if ANY post-quantum record already exists: an existing secret is never replaced, even with force.
     bool SetupGeneration(bool force = false) override;
     bool IsSetUp() const;
+    //! True if any post-quantum record was loaded or created (complete or not).
+    bool HasAnyState() const;
+    //! Check the loaded records for consistency. Returns an error description, or nullopt if they are
+    //! complete (or if there are none at all).
+    std::optional<std::string> ValidateLoadedState() const;
 
     util::Result<CTxDestination> GetNewDestination(const OutputType type) override;
     util::Result<CTxDestination> GetReservedDestination(const OutputType type, const bool internal, int64_t& index, CKeyPool& keypool) override;
@@ -53,6 +61,13 @@ public:
     unsigned int GetKeyPoolSize() const override;
     std::unique_ptr<SigningProvider> GetSolvingProvider(const GenericAddress& dest_addr) const override;
     bool CanProvide(const GenericAddress& dest_addr, SignatureData& sigdata) override;
+    //! PSBT signing of P2MR inputs is not implemented. Contribute nothing, and do not fail: the wallet asks
+    //! every manager, also for transactions that have no post-quantum input.
+    TransactionError FillPSBT(PartiallySignedTransaction&, const PrecomputedTransactionData&, int = SIGHASH_DEFAULT, bool = true, bool = false, int* n_signed = nullptr, bool = true) const override
+    {
+        if (n_signed) *n_signed = 0;
+        return TransactionError::OK;
+    }
     uint256 GetID() const override { return ManagerID(); }
     std::unordered_set<GenericAddress, SaltedGenericAddressHasher> GetScriptPubKeys() const override;
 
@@ -77,6 +92,8 @@ private:
     slhdsa::PublicKey m_check_pubkey GUARDED_BY(cs_pq){};          //!< public key of (0, 0): identifies the secret
     bool m_have_check_pubkey GUARDED_BY(cs_pq){false};
     bool m_decryption_checked GUARDED_BY(cs_pq){false};
+    //! Whether the stored public keys that have not been handed out yet were re-derived and compared.
+    bool m_unissued_keys_verified GUARDED_BY(cs_pq){false};
     std::map<std::pair<uint32_t, uint32_t>, slhdsa::PublicKey> m_keys GUARDED_BY(cs_pq);
     std::map<CScript, std::pair<uint32_t, uint32_t>> m_scripts GUARDED_BY(cs_pq);
     uint32_t m_next[2] GUARDED_BY(cs_pq){0, 0};
@@ -84,6 +101,10 @@ private:
     uint256 SecretIV() const EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
     bool GetSecret(CKeyingMaterial& secret) const EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
     void AddKey(uint32_t account, uint32_t index, const slhdsa::PublicKey& pubkey) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
+    //! Re-derive the check key and every stored key that has not been handed out yet, and replace any that
+    //! does not match (a corrupted record must never become an address). Returns false if the secret
+    //! itself does not match the check key.
+    bool VerifyUnissuedKeys(const CKeyingMaterial& secret, WalletBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
     util::Result<CTxDestination> NextDestination(uint32_t account, uint32_t* index_out = nullptr) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
 };
 

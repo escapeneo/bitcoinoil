@@ -8,6 +8,7 @@
 
 #include <mw/models/wallet/WalletCoin.h>
 #include <script/sign.h>
+#include <wallet/crypter.h>
 #include <wallet/db.h>
 #include <wallet/walletutil.h>
 #include <key.h>
@@ -302,7 +303,7 @@ public:
     bool WriteMinVersion(int nVersion);
 
     //! BTCOIL-PQ-001 post-quantum key records (see PQScriptPubKeyMan).
-    bool WritePQSecret(const std::vector<unsigned char>& secret);
+    bool WritePQSecret(const CKeyingMaterial& secret);
     bool WritePQCryptedSecret(const std::vector<unsigned char>& crypted_secret);
     bool WritePQCheckPubKey(const std::vector<unsigned char>& pubkey);
     bool WritePQKey(uint32_t account, uint32_t index, const std::vector<unsigned char>& pubkey);

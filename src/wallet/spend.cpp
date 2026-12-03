@@ -279,7 +279,8 @@ CoinsResult AvailableCoins(const CWallet& wallet,
             }
 
             if (output_id.IsMWEB()) {
-                const bool spendable = (mine & ISMINE_SPENDABLE) != ISMINE_NO;
+                // BTCOIL-PQ-001: MWEB is paused from PQHeight, so MWEB coins cannot be spent.
+                const bool spendable = (mine & ISMINE_SPENDABLE) != ISMINE_NO && !wallet.IsPQActive();
                 const bool solvable = spendable || (mine & ISMINE_WATCH_ONLY) != ISMINE_NO;
                 if (!spendable && only_spendable) {
                     continue;
@@ -655,6 +656,11 @@ std::optional<SelectionResult> SelectCoins(const CWallet& wallet, CoinsResult& a
             txout = output.GetTxOut();
         }
 
+        // BTCOIL-PQ-001: a preset input must still be spendable under the next block's rules.
+        if (wallet.IsPQECOff() && !txout.scriptPubKey.IsPayToMerkleRoot()) {
+            return std::nullopt; // frozen by the EC switch-off
+        }
+
         if (input_bytes == -1) {
             input_bytes = CalculateMaximumSignedInputSize(txout, outpoint, &coin_control.m_external_provider, wallet.CanGrindR(), &coin_control);
         }
@@ -917,6 +923,13 @@ util::Result<CreatedTransactionResult> CreateTransaction(
     TRACE4(coin_selection, normal_create_tx_internal, wallet.GetName().c_str(), bool(res),
            res ? res->fee : 0, res ? res->change_pos : 0);
     if (!res) return res;
+    // BTCOIL-PQ-001: check the finished transaction, not only the requested recipients: change (also a
+    // custom change address, or one inherited by a fee bump) must obey the same rules.
+    const auto check_outputs = [&wallet](const CreatedTransactionResult& r) EXCLUSIVE_LOCKS_REQUIRED(!wallet.cs_wallet) {
+        LOCK(wallet.cs_wallet);
+        return wallet.CheckPQOutputRules(r.tx.vout, !r.tx.mweb_tx.IsNull());
+    };
+    if (const auto error = check_outputs(*res)) return util::Error{*error};
     const auto& txr_ungrouped = *res;
     // try with avoidpartialspends unless it's enabled already
     if (txr_ungrouped.fee > 0 /* 0 means non-functional fee rate estimation */ && wallet.m_max_aps_fee > -1 && !coin_control.m_avoid_partial_spends) {
@@ -931,7 +944,7 @@ util::Result<CreatedTransactionResult> CreateTransaction(
         if (txr_grouped) {
             wallet.WalletLogPrintf("Fee non-grouped = %lld, grouped = %lld, using %s\n",
                 txr_ungrouped.fee, txr_grouped->fee, use_aps ? "grouped" : "non-grouped");
-            if (use_aps) return txr_grouped;
+            if (use_aps && !check_outputs(*txr_grouped)) return txr_grouped;
         }
     }
     return res;

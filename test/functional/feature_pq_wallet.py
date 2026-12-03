@@ -46,9 +46,17 @@ class PQWalletTest(BitcoinOilTestFramework):
         pq_early = node.getnewaddress("", "p2mr")
         assert pq_early.startswith(P2MR_PREFIX)
         assert node.getaddressinfo(pq_early)["ismine"]
-        assert "pq_keys" in node.getwalletinfo().get("flags", ["pq_keys"])
+        assert_equal(other.getwalletinfo()["pq_keys"], False)
+        assert_equal(node.getwalletinfo()["pq_keys"], True)  # the downgrade guard is set and reported
         assert_raises_rpc_error(-6, "cannot be paid before the post-quantum upgrade activates", node.sendtoaddress, pq_early, 1)
         assert_equal(node.getrawmempool(), [])
+        self.log.info("The same holds for outputs the wallet adds itself: custom change and sendall")
+        raw = node.createrawtransaction([], [{legacy: 1}])
+        assert_raises_rpc_error(-4, "cannot be paid before the post-quantum upgrade activates", node.fundrawtransaction, raw, {"changeAddress": pq_early})
+        assert_raises_rpc_error(-4, "cannot be paid before the post-quantum upgrade activates", node.sendall, [pq_early])
+        self.log.info("Holding post-quantum keys does not break classical PSBT signing")
+        psbt = node.walletcreatefundedpsbt([], [{legacy: 1}])["psbt"]
+        assert node.walletprocesspsbt(psbt)["complete"]
 
         self.log.info("At PQHeight new addresses and change are P2MR")
         self.generatetoaddress(node, PQ_HEIGHT - 1 - node.getblockcount(), legacy)
@@ -70,6 +78,14 @@ class PQWalletTest(BitcoinOilTestFramework):
         dest = other.getnewaddress()
         assert dest.startswith(P2MR_PREFIX)
         raw = node.createrawtransaction([{"txid": utxo["txid"], "vout": utxo["vout"]}], [{dest: Decimal("9.99")}])
+        self.log.info("A previous output given without its amount cannot be signed for")
+        spk = node.getrawtransaction(utxo["txid"], True)["vout"][utxo["vout"]]["scriptPubKey"]["hex"]
+        no_amount = node.signrawtransactionwithwallet(raw, [{"txid": utxo["txid"], "vout": utxo["vout"], "scriptPubKey": spk}])
+        assert not no_amount["complete"]
+        assert "amount of every input" in no_amount["errors"][0]["error"]
+        single = node.signrawtransactionwithwallet(raw, [], "SINGLE")
+        assert not single["complete"]
+        assert "DEFAULT/ALL" in single["errors"][0]["error"]
         signed = node.signrawtransactionwithwallet(raw)
         assert signed["complete"], signed
         decoded = node.decoderawtransaction(signed["hex"])
@@ -125,6 +141,18 @@ class PQWalletTest(BitcoinOilTestFramework):
         assert_equal(node.getbalance(), balance_before)
         assert node.getnewaddress().startswith(P2MR_PREFIX)  # from the stored lookahead, wallet locked
         node.walletpassphrase("pass", 600)
+
+        self.log.info("A backup made now restores the post-quantum keys: same addresses, same balance")
+        backup = self.nodes[1].datadir + "/pq-backup.dat" if isinstance(self.nodes[1].datadir, str) else str(self.nodes[1].datadir / "pq-backup.dat")
+        node.backupwallet(backup)
+        other.restorewallet("restored", backup)
+        restored = other.get_wallet_rpc("restored")
+        assert_equal(restored.getwalletinfo()["pq_keys"], True)
+        assert restored.getaddressinfo(pq1)["ismine"]
+        assert restored.getaddressinfo(pq_early)["ismine"]
+        assert_equal(restored.getbalance(), node.getbalance())
+        other.unloadwallet("restored")
+        other = other.get_wallet_rpc(self.default_wallet_name)
 
         self.log.info("EC switch-off: legacy coins are frozen, P2MR coins keep working")
         self.generatetoaddress(node, EC_OFF - 1 - node.getblockcount(), mining_addr)  # 119

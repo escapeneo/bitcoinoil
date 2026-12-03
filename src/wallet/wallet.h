@@ -877,7 +877,10 @@ public:
     //! A new post-quantum (P2MR) receiving address, at any height.
     util::Result<CTxDestination> GetNewPQDestination(const std::string label);
     //! Sign the wallet's P2MR inputs and check every input. Returns true if the transaction is complete.
-    bool SignPQInputs(CMutableTransaction& tx, const std::map<AnyOutputID, AnyCoin>& coins, std::map<int, bilingual_str>& input_errors) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool SignPQInputs(CMutableTransaction& tx, const std::map<AnyOutputID, AnyCoin>& coins, int sighash, std::map<int, bilingual_str>& input_errors) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! Check the outputs of a transaction this wallet is about to hand out against the post-quantum stage
+    //! of the next block. Returns an error message, or nullopt if they are acceptable.
+    std::optional<bilingual_str> CheckPQOutputRules(const std::vector<CTxOut>& vout, bool has_mweb) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     //! Get the SigningProvider for a script
     std::unique_ptr<SigningProvider> GetSolvingProvider(const GenericAddress& address) const;

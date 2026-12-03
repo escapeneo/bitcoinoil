@@ -36,6 +36,10 @@ RPCHelpMan getnewaddress()
     std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
     if (!pwallet) return UniValue::VNULL;
 
+    // BTCOIL-PQ-001: the address type depends on the height of the next block, so the wallet must have
+    // processed the current tip before it chooses one.
+    pwallet->BlockUntilSyncedToCurrentChain();
+
     LOCK(pwallet->cs_wallet);
 
     if (!pwallet->CanGetAddresses()) {
@@ -94,6 +98,10 @@ RPCHelpMan getrawchangeaddress()
 {
     std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
     if (!pwallet) return UniValue::VNULL;
+
+    // BTCOIL-PQ-001: the address type depends on the height of the next block, so the wallet must have
+    // processed the current tip before it chooses one.
+    pwallet->BlockUntilSyncedToCurrentChain();
 
     LOCK(pwallet->cs_wallet);
 

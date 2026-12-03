@@ -3,6 +3,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <support/cleanse.h>
 #include <wallet/walletdb.h>
 #include <mweb/mweb_wallet.h>
 
@@ -280,16 +281,20 @@ bool WalletBatch::WriteDescriptorKey(const uint256& desc_id, const CPubKey& pubk
     return WriteIC(std::make_pair(DBKeys::WALLETDESCRIPTORKEY, std::make_pair(desc_id, pubkey)), std::make_pair(privkey, Hash(key)), false);
 }
 
-bool WalletBatch::WritePQSecret(const std::vector<unsigned char>& secret)
+bool WalletBatch::WritePQSecret(const CKeyingMaterial& secret)
 {
-    return WriteIC(DBKeys::PQ_SECRET, secret);
+    std::vector<unsigned char> plain(secret.begin(), secret.end());
+    const bool ok = WriteIC(DBKeys::PQ_SECRET, plain);
+    memory_cleanse(plain.data(), plain.size());
+    return ok;
 }
 
 bool WalletBatch::WritePQCryptedSecret(const std::vector<unsigned char>& crypted_secret)
 {
     if (!WriteIC(DBKeys::PQ_CSECRET, crypted_secret)) return false;
-    EraseIC(DBKeys::PQ_SECRET); // the plaintext record, if there was one
-    return true;
+    // The plaintext record, if there was one, must be gone: fail the (transactional) caller otherwise.
+    // Erasing a record that does not exist is not an error.
+    return EraseIC(DBKeys::PQ_SECRET);
 }
 
 bool WalletBatch::WritePQCheckPubKey(const std::vector<unsigned char>& pubkey)
@@ -985,6 +990,7 @@ ReadKeyValue(CWallet* pwallet, DataStream& ssKey, CDataStream& ssValue,
             ssValue >> data;
             PQScriptPubKeyMan& pq = pwallet->LoadPQScriptPubKeyMan();
             const bool ok = strType == DBKeys::PQ_SECRET ? pq.LoadSecret(data) : strType == DBKeys::PQ_CSECRET ? pq.LoadCryptedSecret(data) : pq.LoadCheckPubKey(data);
+            if (strType == DBKeys::PQ_SECRET) memory_cleanse(data.data(), data.size());
             if (!ok) {
                 strErr = "Error reading wallet database: invalid post-quantum key record";
                 return false;
@@ -1057,7 +1063,9 @@ bool WalletBatch::IsKeyType(const std::string& strType)
     return (strType == DBKeys::KEY ||
             strType == DBKeys::MASTER_KEY || strType == DBKeys::CRYPTED_KEY ||
             strType == DBKeys::COIN ||
-            strType == DBKeys::MWEB_SPEND_KEY_SCRUB);
+            strType == DBKeys::MWEB_SPEND_KEY_SCRUB ||
+            strType == DBKeys::PQ_SECRET || strType == DBKeys::PQ_CSECRET || strType == DBKeys::PQ_CHECK ||
+            strType == DBKeys::PQ_KEY || strType == DBKeys::PQ_NEXT);
 }
 
 DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
@@ -1213,6 +1221,15 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
 
     pwallet->WalletLogPrintf("Keys: %u plaintext, %u encrypted, %u w/ metadata, %u total. Unknown wallet records: %u\n",
            wss.nKeys, wss.nCKeys, wss.nKeyMeta, wss.nKeys + wss.nCKeys, wss.m_unknown_records);
+
+    // BTCOIL-PQ-001: post-quantum records must be complete and consistent. A wallet that would hand out
+    // addresses it cannot sign for, or replace a secret it still needs, must not load.
+    if (const PQScriptPubKeyMan* pq = pwallet->GetPQScriptPubKeyMan()) {
+        if (const auto error = pq->ValidateLoadedState()) {
+            pwallet->WalletLogPrintf("Error reading wallet database: %s\n", *error);
+            return DBErrors::CORRUPT;
+        }
+    }
 
     // nTimeFirstKey is only reliable if all keys have metadata
     if (pwallet->IsLegacy() && (wss.nKeys + wss.nCKeys + wss.nWatchKeys) != wss.nKeyMeta) {

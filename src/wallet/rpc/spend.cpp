@@ -1689,6 +1689,11 @@ RPCHelpMan sendall()
                 }
             }
 
+            // BTCOIL-PQ-001: sendall builds its transaction without CreateTransaction; apply the same output rules.
+            if (const auto error = WITH_LOCK(pwallet->cs_wallet, return pwallet->CheckPQOutputRules(draft.tx.vout, !draft.tx.mweb_tx.IsNull()))) {
+                throw JSONRPCError(RPC_WALLET_ERROR, error->original);
+            }
+
             return FinishTransaction(pwallet, options, draft);
         }
     };

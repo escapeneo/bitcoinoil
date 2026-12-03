@@ -375,11 +375,18 @@ private:
     std::map<uint256, int32_t> m_last_range_ends;
     GCSFilter::ElementSet m_filter_set;
 
+    size_t m_pq_script_count{0};
+
     void AddPQScriptPubKeys()
     {
-        const PQScriptPubKeyMan* pq = m_wallet.GetPQScriptPubKeyMan();
+        // The manager can be created by another thread while a rescan runs: look it up under the wallet lock.
+        // Once created it is never removed.
+        const PQScriptPubKeyMan* pq = WITH_LOCK(m_wallet.cs_wallet, return m_wallet.GetPQScriptPubKeyMan());
         if (!pq) return;
-        for (const GenericAddress& address : pq->GetScriptPubKeys()) {
+        const auto scripts = pq->GetScriptPubKeys();
+        if (scripts.size() == m_pq_script_count) return; // nothing new since the last block
+        m_pq_script_count = scripts.size();
+        for (const GenericAddress& address : scripts) {
             if (address.IsMWEB()) continue;
             const CScript& script = address.GetScript();
             m_filter_set.emplace(script.begin(), script.end());
@@ -2942,6 +2949,16 @@ bool CWallet::SignTransaction(CMutableTransaction& tx, const std::map<AnyOutputI
     // that the canonical signing code later commits to.
     const bool mweb_complete = SignMWEBTransaction(*this, tx, coins);
 
+    // BTCOIL-PQ-001: the classical signers do not understand P2MR inputs and clear their witnesses.
+    // Remember the ones that are already there (for example signed by another wallet).
+    std::map<unsigned int, CScriptWitness> p2mr_witnesses;
+    for (unsigned int i = 0; i < tx.vin.size(); ++i) {
+        if (tx.vin[i].scriptWitness.IsNull()) continue;
+        const auto it = coins.find(AnyOutputID{tx.vin[i].prevout});
+        if (it == coins.end() || it->second.IsMWEB() || it->second.IsNull()) continue;
+        if (it->second.ToBTC().out.scriptPubKey.IsPayToMerkleRoot()) p2mr_witnesses[i] = tx.vin[i].scriptWitness;
+    }
+
     // Try to sign with all ScriptPubKeyMans
     bool script_complete = tx.vin.empty();
     for (ScriptPubKeyMan* spk_man : GetAllScriptPubKeyMans()) {
@@ -2952,8 +2969,11 @@ bool CWallet::SignTransaction(CMutableTransaction& tx, const std::map<AnyOutputI
             break;
         }
     }
-    // BTCOIL-PQ-001: the classical signers leave P2MR inputs unsigned. Sign them and re-check all inputs.
-    if (!script_complete && SignPQInputs(tx, coins, input_errors)) {
+    for (const auto& [i, witness] : p2mr_witnesses) {
+        if (tx.vin[i].scriptWitness.IsNull()) tx.vin[i].scriptWitness = witness;
+    }
+    // BTCOIL-PQ-001: sign the wallet's own P2MR inputs and re-check every input.
+    if (!script_complete && SignPQInputs(tx, coins, sighash, input_errors)) {
         script_complete = true;
     }
 
@@ -3239,6 +3259,9 @@ bool CWallet::TopUpKeyPool(unsigned int kpSize)
     for (auto spk_man : GetActiveScriptPubKeyMans()) {
         res &= spk_man->TopUp(kpSize);
     }
+    // The post-quantum manager is not an "active" manager of any address type. It can only derive (and
+    // verify) keys while the wallet is unlocked, so this is its chance; failure while locked is expected.
+    if (PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan()) pq->TopUp();
     return res;
 }
 
@@ -3261,18 +3284,24 @@ util::Result<PQScriptPubKeyMan*> CWallet::GetOrCreatePQScriptPubKeyMan()
 {
     LOCK(cs_wallet);
     PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
-    if (pq && pq->IsSetUp()) return pq;
+    if (pq && pq->HasAnyState()) {
+        // Make sure the downgrade guard is on disk whenever post-quantum records exist.
+        if (!IsWalletFlagSet(WALLET_FLAG_PQ_KEYS)) SetWalletFlag(WALLET_FLAG_PQ_KEYS);
+        if (pq->IsSetUp()) return pq;
+        return util::Error{_("Error: the post-quantum key records of this wallet are incomplete. They are not replaced automatically, because the existing secret may be needed to recover funds. Restore a backup.")};
+    }
     if (IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
         return util::Error{_("Error: this wallet has private keys disabled and cannot hold post-quantum keys.")};
     }
     if (IsLocked()) {
         return util::Error{_("Error: unlock the wallet first so that the post-quantum keys can be created.")};
     }
+    // The flag goes to disk first: if anything below is interrupted, older software still refuses the wallet.
+    SetWalletFlag(WALLET_FLAG_PQ_KEYS);
     pq = &LoadPQScriptPubKeyMan();
     if (!pq->SetupGeneration()) {
         return util::Error{_("Error: could not create the post-quantum keys.")};
     }
-    SetWalletFlag(WALLET_FLAG_PQ_KEYS);
     WalletLogPrintf("Created post-quantum (P2MR) keys. They are not covered by earlier backups: back up the wallet again.\n");
     return pq;
 }
@@ -3308,30 +3337,75 @@ util::Result<CTxDestination> CWallet::GetNewPQDestination(const std::string labe
     return op_dest;
 }
 
-bool CWallet::SignPQInputs(CMutableTransaction& tx, const std::map<AnyOutputID, AnyCoin>& coins, std::map<int, bilingual_str>& input_errors) const
+std::optional<bilingual_str> CWallet::CheckPQOutputRules(const std::vector<CTxOut>& vout, bool has_mweb) const
 {
     AssertLockHeld(cs_wallet);
-    const PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
-    if (!pq || tx.vin.empty()) return false;
+    const bool pq_active = IsPQActive();
+    const bool phase_a = IsPQPhaseA();
+    if (pq_active && has_mweb) return _("MWEB is paused by the post-quantum upgrade: this transaction cannot be created");
+    for (const CTxOut& txout : vout) {
+        const CScript& script = txout.scriptPubKey;
+        if (pq_active && script.IsMWEBPegin()) return _("MWEB is paused by the post-quantum upgrade: this transaction cannot be created");
+        if (!pq_active && script.IsPayToMerkleRoot()) {
+            return _("Post-quantum (P2MR) addresses cannot be paid before the post-quantum upgrade activates: until then anyone could spend such an output");
+        }
+        if (phase_a && !script.IsPayToMerkleRoot() && !script.IsUnspendable()) {
+            return _("Since the post-quantum upgrade, payments can only be sent to post-quantum (P2MR) addresses");
+        }
+    }
+    return std::nullopt;
+}
+
+bool CWallet::SignPQInputs(CMutableTransaction& tx, const std::map<AnyOutputID, AnyCoin>& coins, int sighash, std::map<int, bilingual_str>& input_errors) const
+{
+    AssertLockHeld(cs_wallet);
+    if (tx.vin.empty()) return false;
 
     // The signature commits to the previous output of every input, so all of them are needed.
     std::vector<CTxOut> spent_outputs;
     spent_outputs.reserve(tx.vin.size());
+    bool any_p2mr{false};
+    bool amounts_known{true};
     for (const CTxIn& txin : tx.vin) {
         const auto it = coins.find(AnyOutputID{txin.prevout});
         if (it == coins.end() || it->second.IsMWEB() || it->second.IsNull()) return false;
-        spent_outputs.push_back(it->second.ToBTC().out);
+        const CTxOut& out = it->second.ToBTC().out;
+        any_p2mr |= out.scriptPubKey.IsPayToMerkleRoot();
+        // signrawtransactionwithwallet fills in MAX_MONEY when the caller gave a previous output without
+        // its amount. A signature made over that placeholder would be invalid on the real output.
+        if (out.nValue == MAX_MONEY) amounts_known = false;
+        spent_outputs.push_back(out);
     }
-    if (pq->SignInputs(tx, spent_outputs, input_errors) == 0) return false;
+    if (!any_p2mr) return false; // nothing for this code to add; keep the classical signers' verdict
 
-    // Completeness: every input must verify under the rules that apply once P2MR is active.
+    const PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
+    const bool sighash_ok = sighash == SIGHASH_DEFAULT || sighash == SIGHASH_ALL;
+    if (pq && sighash_ok && amounts_known) {
+        pq->SignInputs(tx, spent_outputs, input_errors);
+    }
+
+    // Completeness: every input must verify under the rules of the next block. This does not depend on
+    // how many inputs this wallet signed: other signers' P2MR inputs count as well.
+    unsigned int flags = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_P2MR;
+    if (IsPQECOff()) flags |= SCRIPT_VERIFY_NO_EC;
     PrecomputedTransactionData txdata;
     txdata.Init(tx, std::vector<CTxOut>{spent_outputs}, /*force=*/true);
     bool complete = true;
     for (unsigned int i = 0; i < tx.vin.size(); ++i) {
+        const bool is_p2mr = spent_outputs[i].scriptPubKey.IsPayToMerkleRoot();
+        if (is_p2mr && !amounts_known) {
+            input_errors[i] = _("The amount of every input must be known to sign or check a post-quantum input");
+            complete = false;
+            continue;
+        }
+        if (is_p2mr && !sighash_ok && pq && pq->IsMine(spent_outputs[i].scriptPubKey) != ISMINE_NO) {
+            input_errors[i] = _("Post-quantum inputs only support the DEFAULT/ALL signature hash type");
+            complete = false;
+            continue;
+        }
         ScriptError serror = SCRIPT_ERR_OK;
         const MutableTransactionSignatureChecker checker(&tx, i, spent_outputs[i].nValue, txdata, MissingDataBehavior::FAIL);
-        if (VerifyScript(tx.vin[i].scriptSig, spent_outputs[i].scriptPubKey, &tx.vin[i].scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_P2MR, checker, &serror)) {
+        if (VerifyScript(tx.vin[i].scriptSig, spent_outputs[i].scriptPubKey, &tx.vin[i].scriptWitness, flags, checker, &serror)) {
             input_errors.erase(i);
         } else {
             if (!input_errors.count(i)) input_errors[i] = Untranslated(ScriptErrorString(serror));

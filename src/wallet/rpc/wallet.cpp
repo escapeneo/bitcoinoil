@@ -73,6 +73,7 @@ static RPCHelpMan getwalletinfo()
                             {RPCResult::Type::NUM, "progress", "scanning progress percentage [0.0, 1.0]"},
                         }, /*skip_type_check=*/true},
                         {RPCResult::Type::BOOL, "descriptors", "whether this wallet uses descriptors for scriptPubKey management"},
+                        {RPCResult::Type::BOOL, "pq_keys", "whether this wallet holds post-quantum (P2MR) keys. These are NOT recoverable from the wallet's seed words: the wallet file must be backed up again after they are created"},
                         {RPCResult::Type::BOOL, "external_signer", "whether this wallet is configured to use an external signer such as a hardware wallet"},
                     }},
                 },
@@ -134,6 +135,7 @@ static RPCHelpMan getwalletinfo()
         obj.pushKV("scanning", false);
     }
     obj.pushKV("descriptors", pwallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS));
+    obj.pushKV("pq_keys", pwallet->IsWalletFlagSet(WALLET_FLAG_PQ_KEYS));
     obj.pushKV("external_signer", pwallet->IsWalletFlagSet(WALLET_FLAG_EXTERNAL_SIGNER));
     return obj;
 },
@@ -956,6 +958,9 @@ static RPCHelpMan getauxblock()
 
     interfaces::Chain& chain = pwallet->chain();
 
+    // BTCOIL-PQ-001: the payout address type depends on the height of the next block.
+    if (request.params.empty()) pwallet->BlockUntilSyncedToCurrentChain();
+
     LOCK(g_getauxblock_mutex);
     if (request.params.empty()) {
         for (auto it = g_getauxblock_destinations.begin(); it != g_getauxblock_destinations.end();) {
@@ -967,6 +972,13 @@ static RPCHelpMan getauxblock()
             auto it = g_getauxblock_destinations.find(pwallet.get());
             if (it != g_getauxblock_destinations.end()
                 && (it->second.wallet.lock() != pwallet || pwallet->IsMine(it->second.dest) == ISMINE_NO)) {
+                g_getauxblock_destinations.erase(it);
+                it = g_getauxblock_destinations.end();
+            }
+            // BTCOIL-PQ-001: a cached payout address must match the stage of the block being built. A classical
+            // one is invalid from Phase A; a P2MR one is anyone-can-spend if a reorg took the chain below PQHeight.
+            if (it != g_getauxblock_destinations.end()
+                && GetScriptForDestination(it->second.dest).IsPayToMerkleRoot() != pwallet->IsPQActive()) {
                 g_getauxblock_destinations.erase(it);
                 it = g_getauxblock_destinations.end();
             }
