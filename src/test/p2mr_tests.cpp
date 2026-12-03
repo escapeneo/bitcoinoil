@@ -146,13 +146,13 @@ BOOST_AUTO_TEST_CASE(p2mr_depth_zero_and_leaf_versions)
     BOOST_CHECK(!Verify(P2MRScriptPubKey(h0), w0_bad, P2MR_FLAGS, err));
     BOOST_CHECK_EQUAL(err, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
 
-    // Unknown leaf version (0xc2 is reserved for the BTCO PQ leaf, implemented in W2): upgradable.
+    // Unknown leaf version: upgradable (0xc2 is the PQ leaf, see below).
     const std::vector<unsigned char> leaf_pq = Bytes({0x01, 0x02});
-    const uint256 hpq = ComputeTapleafHash(0xc2, leaf_pq);
+    const uint256 hpq = ComputeTapleafHash(0xc4, leaf_pq);
     const uint256 hsib = ComputeTapleafHash(0xc0, Bytes({OP_TRUE}));
     const CScript spk = P2MRScriptPubKey(ComputeTapbranchHash(hpq, hsib));
     CScriptWitness wpq;
-    wpq.stack = {leaf_pq, Control(0xc2, {hsib})};
+    wpq.stack = {leaf_pq, Control(0xc4, {hsib})};
     BOOST_CHECK(Verify(spk, wpq, P2MR_FLAGS, err));
     BOOST_CHECK(!Verify(spk, wpq, P2MR_FLAGS | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION, err));
     BOOST_CHECK_EQUAL(err, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION);

@@ -196,6 +196,7 @@ enum class SigVersion
     WITNESS_V0 = 1,  //!< Witness v0 (P2WPKH and P2WSH); see BIP 141
     TAPROOT = 2,     //!< Witness v1 with 32-byte program, not BIP16 P2SH-wrapped, key path spending; see BIP 341
     TAPSCRIPT = 3,   //!< Witness v1 with 32-byte program, not BIP16 P2SH-wrapped, script path spending, leaf version 0xc0; see BIP 342
+    P2MR_PQ = 4,     //!< Witness v2 (P2MR) post-quantum single-key leaf, leaf version 0xc2; BTCOIL-PQ-001
 };
 
 struct ScriptExecutionData
@@ -245,6 +246,13 @@ static constexpr size_t WITNESS_V2_P2MR_SIZE = 32;
 static constexpr size_t P2MR_CONTROL_BASE_SIZE = 1;
 static constexpr size_t P2MR_CONTROL_MAX_SIZE = P2MR_CONTROL_BASE_SIZE + TAPROOT_CONTROL_NODE_SIZE * TAPROOT_CONTROL_MAX_NODE_COUNT;
 
+// BTCOIL-PQ-001 post-quantum single-key leaf (P2MR leaf version 0xc2).
+// Leaf "script" = algorithm byte || public key. Witness = [signature, leaf, control block].
+// No script is executed: exactly one signature check over the BIP 341/342-style sighash
+// (ext_flag 1, key_version 1, SIGHASH_DEFAULT only). Unknown algorithm bytes are invalid.
+static constexpr uint8_t P2MR_LEAF_PQ = 0xc2;
+static constexpr uint8_t PQ_ALG_SLHDSA_SHA2_128S = 0x01;
+
 extern const HashWriter HASHER_TAPSIGHASH; //!< Hasher with tag "TapSighash" pre-fed to it.
 extern const HashWriter HASHER_TAPLEAF;    //!< Hasher with tag "TapLeaf" pre-fed to it.
 extern const HashWriter HASHER_TAPBRANCH;  //!< Hasher with tag "TapBranch" pre-fed to it.
@@ -261,6 +269,11 @@ public:
     }
 
     virtual bool CheckSchnorrSignature(Span<const unsigned char> sig, Span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const
+    {
+        return false;
+    }
+
+    virtual bool CheckPQSignature(uint8_t alg, Span<const unsigned char> sig, Span<const unsigned char> pubkey, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const
     {
         return false;
     }
@@ -309,6 +322,7 @@ public:
     GenericTransactionSignatureChecker(const T* txToIn, unsigned int nInIn, const CAmount& amountIn, const PrecomputedTransactionData& txdataIn, MissingDataBehavior mdb) : txTo(txToIn), m_mdb(mdb), nIn(nInIn), amount(amountIn), txdata(&txdataIn) {}
     bool CheckECDSASignature(const std::vector<unsigned char>& scriptSig, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const override;
     bool CheckSchnorrSignature(Span<const unsigned char> sig, Span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override;
+    bool CheckPQSignature(uint8_t alg, Span<const unsigned char> sig, Span<const unsigned char> pubkey, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override;
     bool CheckLockTime(const CScriptNum& nLockTime) const override;
     bool CheckSequence(const CScriptNum& nSequence) const override;
 };
@@ -332,6 +346,11 @@ public:
     bool CheckSchnorrSignature(Span<const unsigned char> sig, Span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override
     {
         return m_checker.CheckSchnorrSignature(sig, pubkey, sigversion, execdata, serror);
+    }
+
+    bool CheckPQSignature(uint8_t alg, Span<const unsigned char> sig, Span<const unsigned char> pubkey, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override
+    {
+        return m_checker.CheckPQSignature(alg, sig, pubkey, execdata, serror);
     }
 
     bool CheckLockTime(const CScriptNum& nLockTime) const override

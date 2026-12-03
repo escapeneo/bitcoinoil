@@ -115,6 +115,12 @@ std::string ScriptErrorString(const ScriptError serror)
             return "Invalid P2MR control block size";
         case SCRIPT_ERR_P2MR_BAD_CONTROL_BYTE:
             return "Invalid P2MR control byte (low bit must be 1)";
+        case SCRIPT_ERR_PQ_LEAF_FORMAT:
+            return "Invalid post-quantum leaf (algorithm, key size or witness stack)";
+        case SCRIPT_ERR_PQ_SIG_SIZE:
+            return "Invalid post-quantum signature size";
+        case SCRIPT_ERR_PQ_SIG:
+            return "Invalid post-quantum signature";
         case SCRIPT_ERR_OP_CODESEPARATOR:
             return "Using OP_CODESEPARATOR in non-witness script";
         case SCRIPT_ERR_SIG_FINDANDDELETE:

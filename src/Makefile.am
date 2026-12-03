@@ -577,6 +577,18 @@ crypto_libbitcoinoil_crypto_base_la_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS) -stat
 crypto_libbitcoinoil_crypto_base_la_LDFLAGS = $(AM_LDFLAGS) -static
 
 crypto_libbitcoinoil_crypto_base_la_SOURCES = \
+  crypto/slhdsa.cpp \
+  crypto/slhdsa.h \
+  crypto/slhdsa/plat_local.h \
+  crypto/slhdsa/sha2_256.c \
+  crypto/slhdsa/sha2_512.c \
+  crypto/slhdsa/sha2_api.h \
+  crypto/slhdsa/slh_adrs.h \
+  crypto/slhdsa/slh_dsa.c \
+  crypto/slhdsa/slh_dsa.h \
+  crypto/slhdsa/slh_param.h \
+  crypto/slhdsa/slh_sha2.c \
+  crypto/slhdsa/slh_var.h \
   crypto/aes.cpp \
   crypto/aes.h \
   crypto/chacha_poly_aead.h \

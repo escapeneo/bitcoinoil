@@ -8,6 +8,7 @@
 #include <crypto/ripemd160.h>
 #include <crypto/sha1.h>
 #include <crypto/sha256.h>
+#include <crypto/slhdsa.h>
 #include <pubkey.h>
 #include <script/script.h>
 #include <uint256.h>
@@ -1493,6 +1494,11 @@ bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, cons
         // request a different key_version with a new sigversion.
         key_version = 0;
         break;
+    case SigVersion::P2MR_PQ:
+        // Same message layout as BIP 342; key_version 1 separates PQ-leaf signatures from tapscript ones.
+        ext_flag = 1;
+        key_version = 1;
+        break;
     default:
         assert(false);
     }
@@ -1557,7 +1563,7 @@ bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, cons
     }
 
     // Additional data for BIP 342 signatures
-    if (sigversion == SigVersion::TAPSCRIPT) {
+    if (sigversion == SigVersion::TAPSCRIPT || sigversion == SigVersion::P2MR_PQ) {
         assert(execdata.m_tapleaf_hash_init);
         ss << execdata.m_tapleaf_hash;
         ss << key_version;
@@ -1703,6 +1709,20 @@ bool GenericTransactionSignatureChecker<T>::CheckSchnorrSignature(Span<const uns
         return set_error(serror, SCRIPT_ERR_SCHNORR_SIG_HASHTYPE);
     }
     if (!VerifySchnorrSignature(sig, pubkey, sighash)) return set_error(serror, SCRIPT_ERR_SCHNORR_SIG);
+    return true;
+}
+
+template <class T>
+bool GenericTransactionSignatureChecker<T>::CheckPQSignature(uint8_t alg, Span<const unsigned char> sig, Span<const unsigned char> pubkey, ScriptExecutionData& execdata, ScriptError* serror) const
+{
+    if (alg != PQ_ALG_SLHDSA_SHA2_128S || pubkey.size() != slhdsa::PUBLIC_KEY_SIZE) return set_error(serror, SCRIPT_ERR_PQ_LEAF_FORMAT);
+    if (sig.size() != slhdsa::SIGNATURE_SIZE) return set_error(serror, SCRIPT_ERR_PQ_SIG_SIZE);
+    uint256 sighash;
+    if (!this->txdata) return HandleMissingData(m_mdb);
+    if (!SignatureHashSchnorr(sighash, execdata, *txTo, nIn, SIGHASH_DEFAULT, SigVersion::P2MR_PQ, *this->txdata, m_mdb)) {
+        return set_error(serror, SCRIPT_ERR_PQ_SIG);
+    }
+    if (!slhdsa::Verify(pubkey, sighash, sig)) return set_error(serror, SCRIPT_ERR_PQ_SIG);
     return true;
 }
 
@@ -2007,6 +2027,22 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
             execdata.m_validation_weight_left = ::GetSerializeSize(witness.stack, PROTOCOL_VERSION) + VALIDATION_WEIGHT_OFFSET;
             execdata.m_validation_weight_left_init = true;
             return ExecuteWitnessScript(stack, exec_script, flags, SigVersion::TAPSCRIPT, checker, execdata, serror);
+        }
+        if (leaf_version == P2MR_LEAF_PQ) {
+            // Post-quantum single-key leaf: leaf = alg || pubkey, remaining witness = exactly one signature.
+            // Nothing is executed, so there is exactly one signature check per input (bounded by its size).
+            if (stack.size() != 1 || script.size() != 1 + slhdsa::PUBLIC_KEY_SIZE || script[0] != PQ_ALG_SLHDSA_SHA2_128S) {
+                return set_error(serror, SCRIPT_ERR_PQ_LEAF_FORMAT);
+            }
+            if (stack[0].size() != slhdsa::SIGNATURE_SIZE) return set_error(serror, SCRIPT_ERR_PQ_SIG_SIZE);
+            execdata.m_codeseparator_pos = 0xFFFFFFFFUL;
+            execdata.m_codeseparator_pos_init = true;
+            // Default error; a checker may replace it with a more specific one.
+            set_error(serror, SCRIPT_ERR_PQ_SIG);
+            if (!checker.CheckPQSignature(script[0], stack[0], Span{script}.subspan(1), execdata, serror)) {
+                return false; // serror is set
+            }
+            return set_success(serror);
         }
         if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION) {
             return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION);
