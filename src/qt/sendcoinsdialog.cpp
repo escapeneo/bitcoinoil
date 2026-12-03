@@ -759,6 +759,9 @@ void SendCoinsDialog::processSendCoinsReturn(const WalletModel::SendCoinsReturn 
         break;
     case WalletModel::TransactionCreationFailed:
         msgParams.first = tr("Transaction creation failed!");
+        if (!sendCoinsReturn.reasonCommitFailed.isEmpty()) {
+            msgParams.first += QStringLiteral("\n\n") + sendCoinsReturn.reasonCommitFailed;
+        }
         msgParams.second = CClientUIInterface::MSG_ERROR;
         break;
     case WalletModel::AbsurdFee:

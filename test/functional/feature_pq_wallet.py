@@ -68,6 +68,7 @@ class PQWalletTest(BitcoinOilTestFramework):
         assert_equal(len(tx["vout"]), 2)
         for i in range(2):
             assert self.is_p2mr(node, txid, i)  # the payment and the change
+            assert_equal(tx["vout"][i]["scriptPubKey"]["type"], "witness_v2_p2mr")
         self.sync_mempools()
         self.generatetoaddress(node, 1, legacy)  # 110
         assert_equal(node.gettransaction(txid)["confirmations"], 1)

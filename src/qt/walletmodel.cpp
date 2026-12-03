@@ -228,9 +228,8 @@ WalletModel::SendCoinsReturn WalletModel::prepareTransaction(WalletModelTransact
             {
                 return SendCoinsReturn(AmountWithFeeExceedsBalance);
             }
-            Q_EMIT message(tr("Send Coins"), QString::fromStdString(util::ErrorString(res).translated),
-                CClientUIInterface::MSG_ERROR);
-            return TransactionCreationFailed;
+            // The reason travels with the status, so the dialog always shows it next to the failure.
+            return SendCoinsReturn(TransactionCreationFailed, QString::fromStdString(util::ErrorString(res).translated));
         }
 
         // Reject absurdly high fee. (This can never happen because the
