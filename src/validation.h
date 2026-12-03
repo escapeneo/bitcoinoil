@@ -345,6 +345,13 @@ public:
 /** Initializes the script-execution cache */
 [[nodiscard]] bool InitScriptExecutionCache(size_t max_size_bytes);
 
+/** BTCOIL-PQ-001: output and MWEB rules for a transaction in a block at the given height (for the
+ *  mempool: the next block). Returns false and sets reason on violation. */
+bool CheckPQTransactionRules(const CTransaction& tx, int height, const Consensus::Params& params, std::string& reason);
+/** BTCOIL-PQ-001: block-level post-quantum rules (transaction rules for every transaction, and an empty
+ *  MWEB extension block while MWEB is paused). */
+bool CheckPQBlockRules(const CBlock& block, int height, const Consensus::Params& params, BlockValidationState& state);
+
 /** Functions for validating blocks and updating the block tree */
 
 /** Context-independent validity checks */

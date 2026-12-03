@@ -10,6 +10,17 @@
 #include <consensus/amount.h>
 #include <crypto/slhdsa.h>
 #include <key.h>
+#include <key_io.h>
+#include <node/context.h>
+#include <node/miner.h>
+#include <pow.h>
+#include <consensus/consensus.h>
+#include <rpc/client.h>
+#include <rpc/request.h>
+#include <rpc/server.h>
+#include <txmempool.h>
+#include <univalue.h>
+#include <util/string.h>
 #include <primitives/transaction.h>
 #include <script/interpreter.h>
 #include <script/script.h>
@@ -20,8 +31,44 @@
 
 namespace {
 
-struct PQChainSetup : public TestChain100Setup {
-    PQChainSetup() : TestChain100Setup(CBaseChainParams::REGTEST, {"-pqheight=102", "-pqphaseadelay=2", "-pqecoffdelay=4"}) {}
+// Like TestChain100Setup, but its block builder also works with MWEB active, where every block
+// template already ends with a HogEx transaction.
+struct PQChainSetup : public TestingSetup {
+    explicit PQChainSetup(bool mweb = false)
+        : TestingSetup(CBaseChainParams::REGTEST, mweb ? std::vector<const char*>{"-pqheight=102", "-pqphaseadelay=2", "-pqecoffdelay=4", "-mwebheight=1"}
+                                                       : std::vector<const char*>{"-pqheight=102", "-pqphaseadelay=2", "-pqecoffdelay=4"}),
+          m_mweb{mweb}
+    {
+        SetMockTime(1729400000); // after the regtest genesis time
+        constexpr std::array<unsigned char, 32> key_bytes = {
+            {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}};
+        coinbaseKey.Set(key_bytes.begin(), key_bytes.end(), true);
+        const CScript script = CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG;
+        for (int i = 0; i < COINBASE_MATURITY; ++i) {
+            const CBlock block = CreateAndProcessBlock({}, script);
+            SetMockTime(GetTime() + 1);
+            m_coinbase_txns.push_back(block.vtx[0]);
+        }
+    }
+
+    const bool m_mweb;
+    CKey coinbaseKey;
+    std::vector<CTransactionRef> m_coinbase_txns;
+
+    CBlock CreateAndProcessBlock(const std::vector<CMutableTransaction>& txns, const CScript& coinbase_script)
+    {
+        Chainstate& chainstate = m_node.chainman->ActiveChainstate();
+        CBlock block = node::BlockAssembler{chainstate, nullptr}.CreateNewBlock(coinbase_script)->block;
+        // Template: coinbase, plus the HogEx as last transaction when MWEB is active.
+        BOOST_REQUIRE_EQUAL(block.vtx.size(), m_mweb ? 2U : 1U);
+        auto pos = m_mweb ? block.vtx.end() - 1 : block.vtx.end();
+        for (const CMutableTransaction& tx : txns) pos = block.vtx.insert(pos, MakeTransactionRef(tx)) + 1;
+        node::RegenerateCommitments(block, *m_node.chainman);
+        while (!CheckProofOfWork(block.GetHash(), block.nBits, m_node.chainman->GetConsensus())) ++block.nNonce;
+        m_node.chainman->ProcessNewBlock(std::make_shared<const CBlock>(block), true, true, nullptr);
+        SetMockTime(GetTime() + 1);
+        return block;
+    }
 
     slhdsa::SecretKey sk;
     slhdsa::PublicKey pk;
@@ -93,8 +140,17 @@ struct PQChainSetup : public TestChain100Setup {
     bool Mine(const std::vector<CMutableTransaction>& txns, const CScript& coinbase_script)
     {
         const int before = Height();
-        CreateAndProcessBlock(txns, coinbase_script);
-        return Height() == before + 1;
+        const CBlock block = CreateAndProcessBlock(txns, coinbase_script);
+        const bool connected = Height() == before + 1;
+        if (connected && m_mweb) {
+            // With MWEB active every block carries an (empty) extension block and a rolling HogEx.
+            BOOST_CHECK(!block.mweb_block.IsNull());
+            BOOST_CHECK(block.mweb_block.m_block->GetKernels().empty());
+            BOOST_CHECK(block.vtx.back()->IsHogEx());
+            BOOST_CHECK(block.vtx.back()->vout.front().scriptPubKey.IsMWEBHogAddr(nullptr));
+            BOOST_CHECK_EQUAL(block.vtx.back()->vout.front().nValue, 0);
+        }
+        return connected;
     }
 
     std::string MempoolReject(const CMutableTransaction& tx)
@@ -103,13 +159,30 @@ struct PQChainSetup : public TestChain100Setup {
         const MempoolAcceptResult res = m_node.chainman->ProcessTransaction(MakeTransactionRef(tx));
         return res.m_result_type == MempoolAcceptResult::ResultType::VALID ? "" : res.m_state.GetRejectReason();
     }
+    UniValue CallRPC(const std::string& args)
+    {
+        std::vector<std::string> v{SplitString(args, ' ')};
+        JSONRPCRequest request;
+        request.context = &m_node;
+        request.strMethod = v[0];
+        v.erase(v.begin());
+        request.params = RPCConvertValues(request.strMethod, v);
+        if (RPCIsInWarmup(nullptr)) SetRPCWarmupFinished();
+        try {
+            return tableRPC.execute(request);
+        } catch (const UniValue& e) {
+            throw std::runtime_error(find_value(e, "message").get_str());
+        }
+    }
+
+    void RunStages();
 };
 
-} // namespace
+struct PQMWEBChainSetup : public PQChainSetup {
+    PQMWEBChainSetup() : PQChainSetup(/*mweb=*/true) {}
+};
 
-BOOST_AUTO_TEST_SUITE(validation_pq_tests)
-
-BOOST_FIXTURE_TEST_CASE(pq_stages, PQChainSetup)
+void PQChainSetup::RunStages()
 {
     InitKeys();
     const Consensus::Params& params = m_node.chainman->GetParams().GetConsensus();
@@ -179,6 +252,90 @@ BOOST_FIXTURE_TEST_CASE(pq_stages, PQChainSetup)
     BOOST_REQUIRE(Mine({pq_spend_2}, p2mr)); // 106
     BOOST_REQUIRE(Mine({SpendP2MR(COutPoint{migrate.GetHash(), 0}, migrate.vout[0].nValue, p2mr)}, p2mr)); // 107
     BOOST_CHECK_EQUAL(Height(), 107);
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_SUITE(validation_pq_tests)
+
+BOOST_FIXTURE_TEST_CASE(pq_stages, PQChainSetup)
+{
+    RunStages();
+}
+
+// The same chain with MWEB active from block 1: every block has an empty extension block and a HogEx that
+// spends the previous HogAddr. These must stay valid in all stages, including after the EC switch-off.
+BOOST_FIXTURE_TEST_CASE(pq_stages_with_mweb_active, PQMWEBChainSetup)
+{
+    RunStages();
+    // A peg-in output is refused by the mempool while MWEB is paused.
+    CMutableTransaction pegin;
+    pegin.nVersion = 2;
+    pegin.vin.emplace_back(COutPoint{m_coinbase_txns[4]->GetHash(), 0});
+    pegin.vout.emplace_back(m_coinbase_txns[4]->vout[0].nValue - 10000, CScript() << OP_9 << std::vector<unsigned char>(32, 0x09));
+    // (A bare peg-in output without its MWEB kernel is already refused by the MWEB admission checks,
+    // which run first; a complete peg-in is refused by the pause rule, see mweb_node_tests.)
+    const std::string reject = MempoolReject(pegin);
+    BOOST_CHECK_MESSAGE(reject == "pq-mweb-paused" || reject == "pegin-count-mismatch", reject);
+    BOOST_CHECK(!Mine({pegin}, p2mr));
+}
+
+// Mining RPCs at the first Phase A height: the template must be buildable, and pools must be able to
+// request work that pays to a P2MR address.
+BOOST_FIXTURE_TEST_CASE(pq_mining_rpcs_at_phase_a, PQChainSetup)
+{
+    InitKeys();
+    BOOST_REQUIRE(Mine({}, p2pk)); // 101
+    BOOST_REQUIRE(Mine({}, p2pk)); // 102
+    BOOST_REQUIRE(Mine({}, p2pk)); // 103, next block is the first of Phase A
+    BOOST_REQUIRE_EQUAL(Height(), 103);
+
+    const UniValue gbt = CallRPC(R"(getblocktemplate {"rules":["segwit","mweb"]})");
+    BOOST_CHECK_EQUAL(gbt["height"].getInt<int>(), 104);
+
+    CTxDestination dest;
+    BOOST_REQUIRE(ExtractDestination(p2mr, dest));
+    const std::string address = EncodeDestination(dest);
+    BOOST_CHECK_EQUAL(address.substr(0, 7), "rbtco1z"); // regtest hrp + witness v2
+    const UniValue aux = CallRPC("createauxblock " + address);
+    BOOST_CHECK_EQUAL(aux["height"].getInt<int>(), 104);
+    // A legacy payout address cannot produce a valid Phase A block.
+    BOOST_REQUIRE(ExtractDestination(CScript() << OP_DUP << OP_HASH160 << ToByteVector(coinbaseKey.GetPubKey().GetID()) << OP_EQUALVERIFY << OP_CHECKSIG, dest));
+    BOOST_CHECK_THROW(CallRPC("createauxblock " + EncodeDestination(dest)), std::runtime_error);
+}
+
+// A reorg that takes the next height back below PQHeight must not leave payments to P2MR in the mempool:
+// below PQHeight a witness v2 output is spendable by anyone.
+BOOST_FIXTURE_TEST_CASE(pq_reorg_purges_mempool, PQChainSetup)
+{
+    InitKeys();
+    BOOST_REQUIRE(Mine({}, p2pk)); // 101, next block is PQHeight
+    const CMutableTransaction to_p2mr = SpendP2PK(COutPoint{m_coinbase_txns[0]->GetHash(), 0}, m_coinbase_txns[0]->vout[0].nValue, p2mr);
+    BOOST_CHECK_EQUAL(MempoolReject(to_p2mr), "");
+    BOOST_CHECK_EQUAL(WITH_LOCK(m_node.mempool->cs, return m_node.mempool->size()), 1U);
+
+    CBlockIndex* tip = WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip());
+    BlockValidationState state;
+    BOOST_REQUIRE(m_node.chainman->ActiveChainstate().InvalidateBlock(state, tip));
+    BOOST_CHECK_EQUAL(Height(), 100);
+    BOOST_CHECK_EQUAL(WITH_LOCK(m_node.mempool->cs, return m_node.mempool->size()), 0U);
+    // It is not accepted again while the next block is below PQHeight.
+    BOOST_CHECK_EQUAL(MempoolReject(to_p2mr), "p2mr-not-active");
+
+    // Forward direction: a legacy payment accepted under the old rules is removed when the next block
+    // starts Phase A (blocks here are built without the mempool, so it would otherwise stay).
+    {
+        LOCK(::cs_main);
+        m_node.chainman->ActiveChainstate().ResetBlockFailureFlags(tip);
+    }
+    BOOST_REQUIRE(m_node.chainman->ActiveChainstate().ActivateBestChain(state));
+    BOOST_REQUIRE_EQUAL(Height(), 101);
+    BOOST_REQUIRE(Mine({}, p2pk)); // 102
+    const CMutableTransaction legacy = SpendP2PK(COutPoint{m_coinbase_txns[1]->GetHash(), 0}, m_coinbase_txns[1]->vout[0].nValue, p2pk);
+    BOOST_CHECK_EQUAL(MempoolReject(legacy), "");
+    BOOST_CHECK_EQUAL(WITH_LOCK(m_node.mempool->cs, return m_node.mempool->size()), 1U);
+    BOOST_REQUIRE(Mine({}, p2pk)); // 103, next block is the first of Phase A
+    BOOST_CHECK_EQUAL(WITH_LOCK(m_node.mempool->cs, return m_node.mempool->size()), 0U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

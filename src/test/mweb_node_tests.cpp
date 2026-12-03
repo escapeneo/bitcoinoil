@@ -639,6 +639,80 @@ BOOST_AUTO_TEST_CASE(HogExPegoutMustMatchExtensionBlock)
     ExpectContextualReject(block, BlockValidationResult::BLOCK_MUTATED, "bad-blk-mweb");
 }
 
+// --- BTCOIL-PQ-001: MWEB is paused from PQHeight. These blocks are at height 2. ---
+
+// The empty extension block and the rolling HogEx stay valid in every post-quantum stage.
+BOOST_AUTO_TEST_CASE(PQPauseAllowsEmptyExtensionBlock)
+{
+    const CBlock block = BuildBlock();
+    BOOST_REQUIRE(block.vtx.back()->IsHogEx());
+    Consensus::Params params = ConsensusParams();
+    params.PQHeight = params.PQPhaseAHeight = params.PQECOffHeight = 2;
+    BlockValidationState state;
+    // Phase A applies to the coinbase too; this fixture's coinbase is a legacy script.
+    CBlock p2mr_block = block;
+    CMutableTransaction coinbase{*p2mr_block.vtx[0]};
+    for (CTxOut& out : coinbase.vout) {
+        if (!out.scriptPubKey.IsUnspendable()) out.scriptPubKey = CScript() << OP_2 << std::vector<unsigned char>(32, 0x07);
+    }
+    p2mr_block.vtx[0] = MakeTransactionRef(std::move(coinbase));
+    BOOST_CHECK_MESSAGE(CheckPQBlockRules(p2mr_block, 2, params, state), state.ToString());
+    // The HogAddr (first HogEx output, witness v8) is the only non-P2MR spendable output allowed.
+    BOOST_CHECK(p2mr_block.vtx.back()->vout.front().scriptPubKey.IsMWEBHogAddr(nullptr));
+    // The original legacy coinbase is what Phase A rejects.
+    BlockValidationState legacy_state;
+    BOOST_CHECK(!CheckPQBlockRules(block, 2, params, legacy_state));
+    BOOST_CHECK_EQUAL(legacy_state.GetRejectReason(), "pq-output-not-p2mr");
+}
+
+// A peg-in (canonical witness v9 output plus MWEB kernel) is a consensus failure while paused,
+// and is still fine one block before PQHeight.
+BOOST_AUTO_TEST_CASE(PQPauseRejectsPegin)
+{
+    const CBlock block = BuildBlock({BuildPeginWithFee()});
+    ExpectContextualBlock(block);
+    Consensus::Params params = ConsensusParams();
+    params.PQHeight = 3;
+    BlockValidationState before;
+    BOOST_CHECK(CheckPQBlockRules(block, 2, params, before));
+    params.PQHeight = 2;
+    BlockValidationState state;
+    BOOST_CHECK(!CheckPQBlockRules(block, 2, params, state));
+    BOOST_CHECK_EQUAL(state.GetResult(), BlockValidationResult::BLOCK_CONSENSUS);
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "pq-mweb-paused");
+
+    // The transaction-level rule (used by the mempool) rejects the peg-in output on its own.
+    std::string reason;
+    BOOST_CHECK(!CheckPQTransactionRules(*block.vtx[1], 2, params, reason));
+    BOOST_CHECK_EQUAL(reason, "pq-mweb-paused");
+}
+
+// Inputs and outputs are not committed by the block hash at this point. A body that only adds them to an
+// otherwise valid empty extension block must be reported as a mutation, never as a consensus failure,
+// or an honest block hash could be marked invalid for good.
+BOOST_AUTO_TEST_CASE(PQPauseTreatsUncommittedBodyAsMutation)
+{
+    const CBlock valid = BuildBlock();
+    Consensus::Params params = ConsensusParams();
+    params.PQHeight = 2;
+
+    const test::Tx donor = BuildPeginWithFee();
+    CBlock mutated = valid;
+    mutated.mweb_block = MWEB::Block{mw::MutBlock{valid.mweb_block.m_block}.SetOutputs(donor.GetTransaction()->GetOutputs()).Build()};
+    BOOST_REQUIRE(mutated.GetHash() == valid.GetHash());
+    BOOST_REQUIRE(mutated.mweb_block.m_block->GetKernels().empty());
+    BOOST_REQUIRE(!mutated.mweb_block.m_block->GetOutputs().empty());
+
+    BlockValidationState state;
+    BOOST_CHECK(!CheckPQBlockRules(mutated, 2, params, state));
+    BOOST_CHECK_EQUAL(state.GetResult(), BlockValidationResult::BLOCK_MUTATED);
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "pq-mweb-paused");
+
+    // The honest body with the same hash is still accepted.
+    BlockValidationState honest;
+    BOOST_CHECK(CheckPQBlockRules(valid, 2, params, honest));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_FIXTURE_TEST_SUITE(mweb_node_connect_tests, MWEBNodeTestingSetup)
@@ -837,6 +911,28 @@ BOOST_AUTO_TEST_CASE(FrozenMWEBOutputCannotBeSpent)
         BlockValidationResult::BLOCK_CONSENSUS,
         "frozen-mweb-output-spent",
         &params);
+}
+
+// BTCOIL-PQ-001: with funds already inside MWEB, an MWEB-to-MWEB spend (kernels, no peg-in) is a consensus
+// failure while paused. The balance stays in the HogAddr: it is frozen, not destroyed.
+BOOST_AUTO_TEST_CASE(PQPauseRejectsSpendOfExistingMWEBOutput)
+{
+    const CBlock block = BuildBlock({BuildSpendOfPreviousOutput()});
+    ExpectContextualBlock(block);
+    BOOST_REQUIRE(!block.mweb_block.m_block->GetKernels().empty());
+    Consensus::Params params = ConsensusParams();
+    params.PQHeight = 2;
+    BlockValidationState state;
+    BOOST_CHECK(!CheckPQBlockRules(block, 2, params, state));
+    BOOST_CHECK_EQUAL(state.GetResult(), BlockValidationResult::BLOCK_CONSENSUS);
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "pq-mweb-paused");
+
+    // An empty block on the same funded chain is valid and carries the balance forward unchanged.
+    const CBlock empty = BuildBlock();
+    BlockValidationState ok;
+    BOOST_CHECK(CheckPQBlockRules(empty, 2, params, ok));
+    ExpectContextualBlock(empty);
+    BOOST_CHECK_EQUAL(empty.vtx.back()->vout.front().nValue, PREVIOUS_MWEB_AMOUNT);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

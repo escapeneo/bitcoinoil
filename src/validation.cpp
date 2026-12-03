@@ -283,7 +283,7 @@ static unsigned int GetPQScriptFlags(int height, const Consensus::Params& params
 
 /** BTCOIL-PQ-001: output and MWEB rules for a transaction in a block at the given height
  *  (or, for the mempool, the next block). Returns false and sets reason on violation. */
-static bool CheckPQTransactionRules(const CTransaction& tx, int height, const Consensus::Params& params, std::string& reason)
+bool CheckPQTransactionRules(const CTransaction& tx, int height, const Consensus::Params& params, std::string& reason)
 {
     if (!params.IsPQActive(height)) return true;
     // MWEB is paused: no peg-ins and no MWEB transactions at all.
@@ -312,7 +312,7 @@ static bool CheckPQTransactionRules(const CTransaction& tx, int height, const Co
 
 /** BTCOIL-PQ-001: block-level rules. Called from ContextualCheckBlock and again from ConnectBlock, so
  *  blocks stored by an older release are checked too when they are connected. */
-static bool CheckPQBlockRules(const CBlock& block, int height, const Consensus::Params& params, BlockValidationState& state)
+bool CheckPQBlockRules(const CBlock& block, int height, const Consensus::Params& params, BlockValidationState& state)
 {
     if (!params.IsPQActive(height)) return true;
     std::string reason;
