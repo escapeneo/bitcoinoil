@@ -274,6 +274,10 @@ public:
     // Return whether private keys enabled.
     virtual bool privateKeysDisabled() = 0;
 
+    //! BTCOIL-PQ-001: whether the wallet holds post-quantum (P2MR) keys. These are not derived from the
+    //! wallet's seed, so backups made before they were created do not contain them.
+    virtual bool hasPQKeys() = 0;
+
     // Return whether the wallet contains a Taproot scriptPubKeyMan
     virtual bool taprootEnabled() = 0;
 

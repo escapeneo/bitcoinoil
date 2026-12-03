@@ -555,6 +555,8 @@ void SendCoinsDialog::sendButtonClicked([[maybe_unused]] bool checked)
         }
     }
     if (!send_failure) {
+        // The change of this payment may have gone to the wallet's first post-quantum address.
+        model->warnPQBackupOnce(this);
         accept();
         m_coin_control->UnSelectAll();
         coinControlUpdateLabels();
