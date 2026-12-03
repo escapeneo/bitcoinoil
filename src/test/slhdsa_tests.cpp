@@ -138,6 +138,9 @@ BOOST_AUTO_TEST_CASE(p2mr_pq_leaf_spend)
     // Standardness flags do not reject it.
     BOOST_CHECK(verify(tx, PQ_FLAGS | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM, err));
 
+    // The post-quantum leaf is the one kind of spend that survives the EC switch-off.
+    BOOST_CHECK(verify(tx, PQ_FLAGS | SCRIPT_VERIFY_NO_EC, err));
+
     // Tampered signature.
     {
         auto t = tx;

@@ -10,10 +10,14 @@ extern "C" {
 
 namespace slhdsa {
 
+// The context string is empty. Pass a non-null pointer: the C code hands it to memcpy with length 0,
+// which is undefined for a null pointer.
+static const unsigned char EMPTY_CTX[1] = {0};
+
 bool Verify(Span<const unsigned char> pubkey, Span<const unsigned char> msg, Span<const unsigned char> sig)
 {
     if (pubkey.size() != PUBLIC_KEY_SIZE || sig.size() != SIGNATURE_SIZE) return false;
-    return slh_verify(msg.data(), msg.size(), sig.data(), sig.size(), nullptr, 0, pubkey.data(), &slh_dsa_sha2_128s) == 1;
+    return slh_verify(msg.data(), msg.size(), sig.data(), sig.size(), EMPTY_CTX, 0, pubkey.data(), &slh_dsa_sha2_128s) == 1;
 }
 
 bool KeyGen(Span<const unsigned char> sk_seed, Span<const unsigned char> sk_prf, Span<const unsigned char> pk_seed,
@@ -26,7 +30,7 @@ bool KeyGen(Span<const unsigned char> sk_seed, Span<const unsigned char> sk_prf,
 bool Sign(const SecretKey& sk, Span<const unsigned char> msg, std::vector<unsigned char>& sig)
 {
     sig.resize(SIGNATURE_SIZE);
-    return slh_sign(sig.data(), msg.data(), msg.size(), nullptr, 0, sk.data(), nullptr, &slh_dsa_sha2_128s) == SIGNATURE_SIZE;
+    return slh_sign(sig.data(), msg.data(), msg.size(), EMPTY_CTX, 0, sk.data(), nullptr, &slh_dsa_sha2_128s) == SIGNATURE_SIZE;
 }
 
 } // namespace slhdsa

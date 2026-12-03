@@ -123,6 +123,8 @@ std::string ScriptErrorString(const ScriptError serror)
             return "Invalid post-quantum signature";
         case SCRIPT_ERR_EC_DISABLED:
             return "secp256k1 signatures are disabled (post-quantum upgrade); output is frozen";
+        case SCRIPT_ERR_PQ_REQUIRED:
+            return "A post-quantum signature leaf is required to spend (post-quantum upgrade)";
         case SCRIPT_ERR_OP_CODESEPARATOR:
             return "Using OP_CODESEPARATOR in non-witness script";
         case SCRIPT_ERR_SIG_FINDANDDELETE:

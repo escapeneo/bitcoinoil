@@ -135,7 +135,9 @@ BOOST_FIXTURE_TEST_CASE(pq_stages, PQChainSetup)
     // 103: a bad SLH-DSA signature makes the block invalid; a good one is accepted.
     BOOST_CHECK(!Mine({SpendP2MR(p2mr_out_0, p2mr_val_0, p2mr, /*corrupt=*/true)}, p2pk));
     const CMutableTransaction pq_spend = SpendP2MR(p2mr_out_0, p2mr_val_0, p2mr);
-    BOOST_REQUIRE(Mine({pq_spend}, p2pk)); // 103
+    // Also create an output that needs no signature at all (allowed before Phase A).
+    const CMutableTransaction to_true = SpendP2PK(cb(2), cbv(2), CScript() << OP_TRUE);
+    BOOST_REQUIRE(Mine({pq_spend, to_true}, p2pk)); // 103
     const COutPoint p2mr_out_1{pq_spend.GetHash(), 0};
     const CAmount p2mr_val_1 = pq_spend.vout[0].nValue;
 
@@ -154,13 +156,22 @@ BOOST_FIXTURE_TEST_CASE(pq_stages, PQChainSetup)
     BOOST_REQUIRE(Mine({}, p2mr));        // 105
 
     // --- EC off = 106: ECDSA spends are invalid, frozen coins stay in the UTXO set.
-    const CMutableTransaction late = SpendP2PK(cb(2), cbv(2), p2mr);
+    const CMutableTransaction late = SpendP2PK(cb(3), cbv(3), p2mr);
     BOOST_CHECK_EQUAL(MempoolReject(late), "mandatory-script-verify-flag-failed (secp256k1 signatures are disabled (post-quantum upgrade); output is frozen)");
     BOOST_CHECK(!Mine({late}, p2mr));
     BOOST_CHECK_EQUAL(Height(), 105);
     {
         LOCK(::cs_main);
-        BOOST_CHECK(m_node.chainman->ActiveChainstate().CoinsTip().HaveCoin(cb(2))); // frozen, not burned
+        BOOST_CHECK(m_node.chainman->ActiveChainstate().CoinsTip().HaveCoin(cb(3))); // frozen, not burned
+    }
+    // Outputs that need no signature are frozen as well, so nobody can sweep them.
+    {
+        CMutableTransaction sweep;
+        sweep.nVersion = 2;
+        sweep.vin.emplace_back(COutPoint{to_true.GetHash(), 0});
+        sweep.vout.emplace_back(to_true.vout[0].nValue - 10000, p2mr);
+        BOOST_CHECK(!Mine({sweep}, p2mr));
+        BOOST_CHECK_EQUAL(Height(), 105);
     }
     // Post-quantum spends keep working.
     const CMutableTransaction pq_spend_2 = SpendP2MR(p2mr_out_1, p2mr_val_1, p2mr);

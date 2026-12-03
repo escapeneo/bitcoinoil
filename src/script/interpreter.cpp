@@ -1991,7 +1991,7 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
             }
             return set_success(serror);
         }
-    } else if (witversion == P2MR_WITNESS_VERSION && program.size() == WITNESS_V2_P2MR_SIZE && !is_p2sh && (flags & SCRIPT_VERIFY_P2MR)) {
+    } else if (witversion == P2MR_WITNESS_VERSION && program.size() == WITNESS_V2_P2MR_SIZE && !is_p2sh && (flags & (SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_NO_EC))) {
         // BIP 360 Pay-to-Merkle-Root (BTCOIL-PQ-001). Script path only; there is no key path.
         if (stack.size() < 2) return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_WITNESS_EMPTY);
         if (stack.size() == 2 && !stack.back().empty() && stack.back()[0] == ANNEX_TAG) {
@@ -2023,8 +2023,12 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
         execdata.m_tapleaf_hash_init = true;
         if (control.size() == P2MR_CONTROL_BASE_SIZE) {
             // Depth-0 script trees are anyone-can-spend in BIP 360 (reserved for future soft forks).
-            // Wallets must never create them; see policy.
+            // Wallets must never create them. After the EC switch-off they are frozen instead.
+            if (flags & SCRIPT_VERIFY_NO_EC) return set_error(serror, SCRIPT_ERR_PQ_REQUIRED);
             return set_success(serror);
+        }
+        if ((flags & SCRIPT_VERIFY_NO_EC) && leaf_version != P2MR_LEAF_PQ) {
+            return set_error(serror, SCRIPT_ERR_PQ_REQUIRED);
         }
         if (leaf_version == TAPROOT_LEAF_TAPSCRIPT) {
             exec_script = CScript(script.begin(), script.end());
@@ -2071,6 +2075,11 @@ bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const C
     bool hadWitness = false;
 
     set_error(serror, SCRIPT_ERR_UNKNOWN_ERROR);
+
+    // BTCOIL-PQ-001: after the EC switch-off only native P2MR outputs (and the MWEB HogAddr) can be spent.
+    if ((flags & SCRIPT_VERIFY_NO_EC) && !scriptPubKey.IsPayToMerkleRoot() && !scriptPubKey.IsMWEBHogAddr(nullptr)) {
+        return set_error(serror, SCRIPT_ERR_EC_DISABLED);
+    }
 
     if ((flags & SCRIPT_VERIFY_SIGPUSHONLY) != 0 && !scriptSig.IsPushOnly()) {
         return set_error(serror, SCRIPT_ERR_SIG_PUSHONLY);

@@ -146,8 +146,12 @@ enum : uint32_t {
     // BTCO BTCOIL-PQ-001: validate Pay-to-Merkle-Root (BIP 360, witness v2) spends
     SCRIPT_VERIFY_P2MR = (1U << 21),
 
-    // BTCO BTCOIL-PQ-001: secp256k1 signatures are switched off. Executing any ECDSA/Schnorr signature
-    // opcode, or a Taproot key-path spend, fails the script (even with an empty signature).
+    // BTCO BTCOIL-PQ-001: secp256k1 signatures are switched off and every spend must be authorised by a
+    // post-quantum signature. Only two kinds of output can be spent: a P2MR output through a positive-depth
+    // post-quantum leaf (0xc2), and the MWEB HogAddr (spent by the next HogEx under the MWEB rules).
+    // Everything else fails, including outputs that need no signature at all (so nothing is left for
+    // anyone to take): legacy, P2SH, witness v0/v1, unknown witness versions, depth-0 P2MR trees and
+    // P2MR tapscript or unknown leaves. Implies SCRIPT_VERIFY_P2MR.
     SCRIPT_VERIFY_NO_EC = (1U << 22),
 
     // Constants to point to the highest flag in use. Add new flags above this line.

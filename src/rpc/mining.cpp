@@ -802,6 +802,11 @@ static RPCHelpMan getblocktemplate()
 
         // Create new block
         CScript scriptDummy = CScript() << OP_TRUE;
+        if (chainman.GetParams().GetConsensus().IsPQPhaseA(pindexPrevNew->nHeight + 1)) {
+            // BTCOIL-PQ-001: from Phase A every output must be P2MR, including this placeholder
+            // (the pool replaces the coinbase and must pay to a P2MR script as well).
+            scriptDummy = CScript() << OP_2 << std::vector<unsigned char>(32, 0);
+        }
         pblocktemplate = BlockAssembler{active_chainstate, &mempool}.CreateNewBlock(scriptDummy);
         if (!pblocktemplate)
             throw JSONRPCError(RPC_OUT_OF_MEMORY, "Out of memory");

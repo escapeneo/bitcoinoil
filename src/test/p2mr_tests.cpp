@@ -214,7 +214,7 @@ BOOST_AUTO_TEST_CASE(p2mr_signed_tapscript_leaf_precompute)
     BOOST_CHECK(!VerifyScript(CScript(), spk, &tx.vin[0].scriptWitness, P2MR_FLAGS, checker_bad, &err));
 }
 
-// SCRIPT_VERIFY_NO_EC: executing any secp256k1 signature opcode fails, even with an empty signature.
+// SCRIPT_VERIFY_NO_EC: only a positive-depth post-quantum leaf of a native P2MR output can be spent.
 BOOST_AUTO_TEST_CASE(no_ec_flag)
 {
     ScriptError err;
@@ -230,32 +230,53 @@ BOOST_AUTO_TEST_CASE(no_ec_flag)
         w.stack.push_back(Control(0xc0, {hsib}));
         return Verify(P2MRScriptPubKey(root), w, f, err);
     };
-    // A leaf without signature opcodes is unaffected.
-    BOOST_CHECK(spend_leaf(CScript() << OP_TRUE, {}, flags));
-    // A signature opcode in a branch that is not executed is unaffected.
-    BOOST_CHECK(spend_leaf(CScript() << OP_0 << OP_IF << key32 << OP_CHECKSIG << OP_ELSE << OP_1 << OP_ENDIF, {}, flags));
-    // Executed CHECKSIG with an empty signature: "false" without the flag, hard failure with it.
+    // Tapscript leaves are valid before the switch-off and frozen after it, with or without signature opcodes.
     const CScript checksig_not = CScript() << key32 << OP_CHECKSIG << OP_NOT;
-    BOOST_CHECK(spend_leaf(checksig_not, {{}}, P2MR_FLAGS));
-    BOOST_CHECK(!spend_leaf(checksig_not, {{}}, flags));
-    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_EC_DISABLED);
-    BOOST_CHECK(!spend_leaf(CScript() << OP_0 << key32 << OP_CHECKSIGADD << OP_NOT, {{}}, flags));
-    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_EC_DISABLED);
+    for (const auto& [leaf, args] : {std::pair{CScript() << OP_TRUE, std::vector<std::vector<unsigned char>>{}},
+                                     std::pair{checksig_not, std::vector<std::vector<unsigned char>>{{}}}}) {
+        BOOST_CHECK(spend_leaf(leaf, args, P2MR_FLAGS));
+        BOOST_CHECK(!spend_leaf(leaf, args, flags));
+        BOOST_CHECK_EQUAL(err, SCRIPT_ERR_PQ_REQUIRED);
+        // NO_EC implies P2MR validation even if the P2MR flag is missing.
+        BOOST_CHECK(!spend_leaf(leaf, args, (flags & ~SCRIPT_VERIFY_P2MR)));
+        BOOST_CHECK_EQUAL(err, SCRIPT_ERR_PQ_REQUIRED);
+    }
 
-    // Taproot key path.
+    // Depth-0 P2MR trees and unknown leaf versions are frozen too.
+    const std::vector<unsigned char> leaf_true = Bytes({OP_TRUE});
+    CScriptWitness w0;
+    w0.stack = {leaf_true, Control(0xc0, {})};
+    BOOST_CHECK(Verify(P2MRScriptPubKey(ComputeTapleafHash(0xc0, leaf_true)), w0, P2MR_FLAGS, err));
+    BOOST_CHECK(!Verify(P2MRScriptPubKey(ComputeTapleafHash(0xc0, leaf_true)), w0, flags, err));
+    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_PQ_REQUIRED);
+    CScriptWitness wu;
+    wu.stack = {leaf_true, Control(0xc4, {hsib})};
+    const CScript spk_unknown = P2MRScriptPubKey(ComputeTapbranchHash(ComputeTapleafHash(0xc4, leaf_true), hsib));
+    BOOST_CHECK(Verify(spk_unknown, wu, P2MR_FLAGS, err));
+    BOOST_CHECK(!Verify(spk_unknown, wu, flags, err));
+    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_PQ_REQUIRED);
+
+    // Everything that is not native P2MR is frozen, including outputs that need no signature.
+    CScriptWitness none;
+    const std::vector<unsigned char> key33(33, 0x02);
     CScriptWitness keypath;
     keypath.stack = {std::vector<unsigned char>(64, 0x01)};
-    const CScript p2tr = CScript() << OP_1 << key32;
-    BOOST_CHECK(!Verify(p2tr, keypath, flags, err));
-    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_EC_DISABLED);
-
-    // Legacy and witness v0: bare CHECKSIG / CHECKMULTISIG.
-    const std::vector<unsigned char> key33(33, 0x02);
-    CScriptWitness none;
-    BOOST_CHECK(!VerifyScript(CScript() << OP_0, CScript() << key33 << OP_CHECKSIG << OP_NOT, &none, flags, BaseSignatureChecker(), &err));
-    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_EC_DISABLED);
-    BOOST_CHECK(!VerifyScript(CScript() << OP_0 << OP_0, CScript() << OP_1 << key33 << OP_1 << OP_CHECKMULTISIG << OP_NOT, &none, flags, BaseSignatureChecker(), &err));
-    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_EC_DISABLED);
+    CScriptWitness any;
+    any.stack = {Bytes({0x01})};
+    const std::vector<std::tuple<CScript, CScript, const CScriptWitness*>> frozen{
+        {CScript() << OP_0, CScript() << key33 << OP_CHECKSIG << OP_NOT, &none},                               // bare CHECKSIG
+        {CScript() << OP_0 << OP_0, CScript() << OP_1 << key33 << OP_1 << OP_CHECKMULTISIG << OP_NOT, &none}, // bare multisig
+        {CScript(), CScript() << OP_TRUE, &none},                                                             // anyone-can-spend
+        {CScript(), CScript() << OP_1 << key32, &keypath},                                                    // Taproot key path
+        {CScript(), CScript() << OP_3 << key32, &any},                                                        // unknown witness version
+        {CScript(), CScript() << OP_2 << std::vector<unsigned char>(20, 0x02), &any},                         // witness v2, wrong size
+    };
+    for (const auto& [script_sig, spk, wit] : frozen) {
+        BOOST_CHECK(!VerifyScript(script_sig, spk, wit, flags, BaseSignatureChecker(), &err));
+        BOOST_CHECK_EQUAL(err, SCRIPT_ERR_EC_DISABLED);
+    }
+    // The MWEB HogAddr (witness v8) stays spendable: the HogEx rolls it forward under the MWEB rules.
+    BOOST_CHECK(VerifyScript(CScript(), CScript() << OP_8 << key32, &none, flags & ~SCRIPT_VERIFY_CLEANSTACK, BaseSignatureChecker(), &err));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

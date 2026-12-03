@@ -286,16 +286,16 @@ static unsigned int GetPQScriptFlags(int height, const Consensus::Params& params
 static bool CheckPQTransactionRules(const CTransaction& tx, int height, const Consensus::Params& params, std::string& reason)
 {
     if (!params.IsPQActive(height)) return true;
-    // MWEB is paused: no peg-ins and no new MWEB outputs; from the EC switch-off no MWEB transactions at all.
+    // MWEB is paused: no peg-ins and no MWEB transactions at all.
+    if (tx.HasMWEBTx()) {
+        reason = "pq-mweb-paused";
+        return false;
+    }
     for (const CTxOut& txout : tx.vout) {
         if (txout.scriptPubKey.IsMWEBPegin()) {
             reason = "pq-mweb-paused";
             return false;
         }
-    }
-    if (tx.HasMWEBTx() && (params.IsPQECOff(height) || !tx.mweb_tx.m_transaction->GetOutputs().empty())) {
-        reason = "pq-mweb-paused";
-        return false;
     }
     if (!params.IsPQPhaseA(height)) return true;
     // Phase A: every new output must be P2MR. Unspendable outputs (OP_RETURN, incl. the witness
@@ -308,6 +308,45 @@ static bool CheckPQTransactionRules(const CTransaction& tx, int height, const Co
         return false;
     }
     return true;
+}
+
+/** BTCOIL-PQ-001: block-level rules. Called from ContextualCheckBlock and again from ConnectBlock, so
+ *  blocks stored by an older release are checked too when they are connected. */
+static bool CheckPQBlockRules(const CBlock& block, int height, const Consensus::Params& params, BlockValidationState& state)
+{
+    if (!params.IsPQActive(height)) return true;
+    std::string reason;
+    for (const CTransactionRef& tx : block.vtx) {
+        if (!CheckPQTransactionRules(*tx, height, params, reason)) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, reason, strprintf("transaction %s violates the post-quantum rules", tx->GetHash().ToString()));
+        }
+    }
+    if (!block.mweb_block.IsNull()) {
+        const auto& mweb = block.mweb_block.m_block;
+        // MWEB is paused: the extension block must be empty. Kernels are committed by the MWEB header
+        // (kernel root), so a block with kernels is invalid. Inputs and outputs are not committed at this
+        // point, so a non-empty body there may be a mutation of a valid block: do not mark the hash invalid.
+        if (!mweb->GetKernels().empty()) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "pq-mweb-paused", "MWEB is paused by the post-quantum upgrade");
+        }
+        if (!mweb->GetInputs().empty() || !mweb->GetOutputs().empty()) {
+            return state.Invalid(BlockValidationResult::BLOCK_MUTATED, "pq-mweb-paused", "MWEB body is not empty while MWEB is paused");
+        }
+    }
+    return true;
+}
+
+/** BTCOIL-PQ-001: the block at `height` is the first of a post-quantum stage, so the rules for the next
+ *  block changed (in either direction, on connect or on disconnect). Transactions accepted under the
+ *  other rules may be invalid or unsafe now: empty the mempool. Wallets rebroadcast what is still valid. */
+static void PurgeMempoolAtPQBoundary(CTxMemPool& pool, int height, const Consensus::Params& params) EXCLUSIVE_LOCKS_REQUIRED(pool.cs)
+{
+    if (!params.IsPQBoundary(height)) return;
+    std::vector<CTransactionRef> all;
+    all.reserve(pool.mapTx.size());
+    for (const auto& entry : pool.mapTx) all.push_back(entry.GetSharedTx());
+    for (const auto& tx : all) pool.removeRecursive(*tx, MemPoolRemovalReason::EXPIRY);
+    LogPrintf("Post-quantum stage boundary at height %d: removed %u transactions from the mempool\n", height, all.size());
 }
 
 static void LimitMempoolSize(CTxMemPool& pool, CCoinsViewCache& coins_cache)
@@ -910,15 +949,19 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         const int next_height = m_active_chainstate.m_chain.Height() + 1;
         std::string pq_reason;
         if (!CheckPQTransactionRules(tx, next_height, pq_params, pq_reason)) {
-            return state.Invalid(TxValidationResult::TX_CONSENSUS, pq_reason);
+            // Not TX_CONSENSUS: a peer that is one block behind a stage boundary relays these honestly.
+            return state.Invalid(TxValidationResult::TX_RECENT_CONSENSUS_CHANGE, pq_reason);
         }
         if (!pq_params.IsPQActive(next_height)) {
-            // Before activation a witness v2 output is spendable by anyone once mined: never relay one.
-            for (const CTxOut& txout : tx.vout) {
-                if (txout.scriptPubKey.IsPayToMerkleRoot()) {
-                    return state.Invalid(TxValidationResult::TX_PREMATURE_SPEND, "p2mr-not-active");
+            // Before activation a witness v2 output is spendable by anyone once mined: never relay one,
+            // whether it is a transaction output or an MWEB peg-out destination.
+            bool pays_p2mr = std::any_of(tx.vout.begin(), tx.vout.end(), [](const CTxOut& o) { return o.scriptPubKey.IsPayToMerkleRoot(); });
+            if (tx.HasMWEBTx()) {
+                for (const PegOutCoin& pegout : tx.mweb_tx.GetPegOuts()) {
+                    if (pegout.GetScriptPubKey().IsPayToMerkleRoot()) pays_p2mr = true;
                 }
             }
+            if (pays_p2mr) return state.Invalid(TxValidationResult::TX_PREMATURE_SPEND, "p2mr-not-active");
         }
     }
 
@@ -1244,6 +1287,13 @@ bool MemPoolAccept::PolicyScriptChecks(const ATMPArgs& args, Workspace& ws)
             // Only the witness is missing, so the transaction itself may be fine.
             state.Invalid(TxValidationResult::TX_WITNESS_STRIPPED,
                     state.GetRejectReason(), state.GetDebugMessage());
+        } else if (scriptVerifyFlags & SCRIPT_VERIFY_NO_EC) {
+            // BTCOIL-PQ-001: classical spends are invalid after the EC switch-off, but wallets and peers
+            // that have not caught up relay them honestly. Do not treat the sender as misbehaving.
+            const std::string reject_reason{state.GetRejectReason()};
+            const std::string debug_message{state.GetDebugMessage()};
+            state = TxValidationState{};
+            state.Invalid(TxValidationResult::TX_RECENT_CONSENSUS_CHANGE, reject_reason, debug_message);
         }
         return false; // state filled in by CheckInputScripts
     }
@@ -2495,6 +2545,12 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     uint256 hashPrevBlock = pindex->pprev == nullptr ? uint256() : pindex->pprev->GetBlockHash();
     assert(hashPrevBlock == view.GetBestBlock());
 
+    // BTCOIL-PQ-001: also enforced here (not only in ContextualCheckBlock) so that a block accepted to disk
+    // by an older release cannot be connected in violation of the post-quantum rules.
+    if (!CheckPQBlockRules(block, pindex->nHeight, params.GetConsensus(), state)) {
+        return error("%s: post-quantum rules: %s", __func__, state.ToString());
+    }
+
     num_blocks_total++;
 
     // Special case for the genesis block, skipping connection of its transactions
@@ -3216,6 +3272,11 @@ bool Chainstate::DisconnectTip(BlockValidationState& state, DisconnectedBlockTra
 
     m_chain.SetTip(*pindexDelete->pprev);
 
+    // BTCOIL-PQ-001: the next block is now pindexDelete's height; before the disconnect it was one higher.
+    // If that higher height starts a stage, the mempool was filled under rules that no longer apply
+    // (for example payments to P2MR, which are anyone-can-spend below PQHeight).
+    if (m_mempool) PurgeMempoolAtPQBoundary(*m_mempool, pindexDelete->nHeight + 1, m_chainman.GetParams().GetConsensus());
+
     UpdateTip(pindexDelete->pprev);
     // Let wallets know transactions went from 1-confirmed to
     // 0-confirmed or conflicted:
@@ -3350,13 +3411,7 @@ bool Chainstate::ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew,
         // BTCOIL-PQ-001: the next block starts a post-quantum stage, so transactions accepted under the
         // old rules may be invalid in it. Empty the mempool rather than let a miner build an invalid block;
         // wallets rebroadcast what is still valid.
-        if (m_chainman.GetParams().GetConsensus().IsPQBoundary(pindexNew->nHeight + 1)) {
-            std::vector<CTransactionRef> all;
-            all.reserve(m_mempool->mapTx.size());
-            for (const auto& entry : m_mempool->mapTx) all.push_back(entry.GetSharedTx());
-            for (const auto& tx : all) m_mempool->removeRecursive(*tx, MemPoolRemovalReason::EXPIRY);
-            LogPrintf("Post-quantum stage starts at height %d: removed %u transactions from the mempool\n", pindexNew->nHeight + 1, all.size());
-        }
+        PurgeMempoolAtPQBoundary(*m_mempool, pindexNew->nHeight + 1, m_chainman.GetParams().GetConsensus());
     }
     // Update m_chain & related variables.
     m_chain.SetTip(*pindexNew);
@@ -4422,21 +4477,7 @@ static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& stat
     }
 
     // BTCOIL-PQ-001 post-quantum upgrade rules.
-    const Consensus::Params& pq_params = chainman.GetParams().GetConsensus();
-    if (pq_params.IsPQActive(nHeight)) {
-        std::string reason;
-        for (const CTransactionRef& tx : block.vtx) {
-            if (!CheckPQTransactionRules(*tx, nHeight, pq_params, reason)) {
-                return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, reason, strprintf("transaction %s violates the post-quantum rules", tx->GetHash().ToString()));
-            }
-        }
-        if (!block.mweb_block.IsNull()) {
-            const auto& mweb = block.mweb_block.m_block;
-            if (!mweb->GetOutputs().empty() || (pq_params.IsPQECOff(nHeight) && (!mweb->GetInputs().empty() || !mweb->GetKernels().empty()))) {
-                return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "pq-mweb-paused", "MWEB is paused by the post-quantum upgrade");
-            }
-        }
-    }
+    if (!CheckPQBlockRules(block, nHeight, chainman.GetParams().GetConsensus(), state)) return false;
 
     return true;
 }
