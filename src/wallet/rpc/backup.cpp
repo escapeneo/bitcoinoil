@@ -19,6 +19,7 @@
 #include <util/fs.h>
 #include <util/time.h>
 #include <util/translation.h>
+#include <wallet/pqscriptpubkeyman.h>
 #include <wallet/rpc/util.h>
 #include <wallet/wallet.h>
 
@@ -1806,6 +1807,8 @@ RPCHelpMan listdescriptors()
 
     std::vector<WalletDescInfo> wallet_descriptors;
     for (const auto& spk_man : wallet->GetAllScriptPubKeyMans()) {
+        // Post-quantum keys (BTCOIL-PQ-001) have no descriptor; they are part of the wallet file backup.
+        if (dynamic_cast<PQScriptPubKeyMan*>(spk_man)) continue;
         const auto desc_spk_man = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man);
         if (!desc_spk_man) {
             throw JSONRPCError(RPC_WALLET_ERROR, "Unexpected ScriptPubKey manager type.");

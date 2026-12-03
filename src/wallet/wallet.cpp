@@ -3,6 +3,9 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <crypto/slhdsa.h>
+#include <script/script_error.h>
+#include <wallet/pqscriptpubkeyman.h>
 #include <wallet/wallet.h>
 
 #include <chainparams.h>
@@ -326,17 +329,24 @@ public:
         // create initial filter with scripts from all ScriptPubKeyMans
         for (auto spkm : m_wallet.GetAllScriptPubKeyMans()) {
             auto desc_spkm{dynamic_cast<DescriptorScriptPubKeyMan*>(spkm)};
-            assert(desc_spkm != nullptr);
+            if (desc_spkm == nullptr) {
+                // The post-quantum manager (BTCOIL-PQ-001) is not a descriptor manager.
+                assert(dynamic_cast<PQScriptPubKeyMan*>(spkm) != nullptr);
+                continue;
+            }
             AddScriptPubKeys(desc_spkm);
             // save each range descriptor's end for possible future filter updates
             if (desc_spkm->IsHDEnabled()) {
                 m_last_range_ends.emplace(desc_spkm->GetID(), desc_spkm->GetEndRange());
             }
         }
+        AddPQScriptPubKeys();
     }
 
     void UpdateIfNeeded()
     {
+        // Post-quantum keys may have been topped up; their set is small, so just add all of them again.
+        AddPQScriptPubKeys();
         // repopulate filter with new scripts if top-up has happened since last iteration
         for (const auto& [desc_spkm_id, last_range_end] : m_last_range_ends) {
             auto desc_spkm{dynamic_cast<DescriptorScriptPubKeyMan*>(m_wallet.GetScriptPubKeyMan(desc_spkm_id))};
@@ -364,6 +374,17 @@ private:
       */
     std::map<uint256, int32_t> m_last_range_ends;
     GCSFilter::ElementSet m_filter_set;
+
+    void AddPQScriptPubKeys()
+    {
+        const PQScriptPubKeyMan* pq = m_wallet.GetPQScriptPubKeyMan();
+        if (!pq) return;
+        for (const GenericAddress& address : pq->GetScriptPubKeys()) {
+            if (address.IsMWEB()) continue;
+            const CScript& script = address.GetScript();
+            m_filter_set.emplace(script.begin(), script.end());
+        }
+    }
 
     void AddScriptPubKeys(const DescriptorScriptPubKeyMan* desc_spkm, int32_t last_range_end = 0)
     {
@@ -588,6 +609,7 @@ void CWallet::UpgradeDescriptorCache()
 
     for (ScriptPubKeyMan* spkm : GetAllScriptPubKeyMans()) {
         DescriptorScriptPubKeyMan* desc_spkm = dynamic_cast<DescriptorScriptPubKeyMan*>(spkm);
+        if (!desc_spkm) continue; // e.g. the post-quantum manager, which has no descriptor cache
         desc_spkm->UpgradeDescriptorCache();
     }
     SetWalletFlag(WALLET_FLAG_LAST_HARDENED_XPUB_CACHED);
@@ -2239,6 +2261,14 @@ bool DummySignInput(const SigningProvider& provider, CTxIn &tx_in, const CTxOut 
 {
     // Fill in dummy signatures for fee calculation.
     const CScript& scriptPubKey = txout.scriptPubKey;
+    if (scriptPubKey.IsPayToMerkleRoot()) {
+        // BTCOIL-PQ-001 single-key output: the witness always has the same shape and size.
+        tx_in.scriptSig.clear();
+        tx_in.scriptWitness.stack = {std::vector<unsigned char>(slhdsa::SIGNATURE_SIZE, 0),
+                                     std::vector<unsigned char>(1 + slhdsa::PUBLIC_KEY_SIZE, 0),
+                                     std::vector<unsigned char>(1 + 32, 0)};
+        return true;
+    }
     SignatureData sigdata;
 
     // Use max sig if watch only inputs were used, if this particular input is an external input,
@@ -2922,6 +2952,10 @@ bool CWallet::SignTransaction(CMutableTransaction& tx, const std::map<AnyOutputI
             break;
         }
     }
+    // BTCOIL-PQ-001: the classical signers leave P2MR inputs unsigned. Sign them and re-check all inputs.
+    if (!script_complete && SignPQInputs(tx, coins, input_errors)) {
+        script_complete = true;
+    }
 
     return mweb_complete && script_complete;
 }
@@ -3208,9 +3242,112 @@ bool CWallet::TopUpKeyPool(unsigned int kpSize)
     return res;
 }
 
+PQScriptPubKeyMan* CWallet::GetPQScriptPubKeyMan() const
+{
+    const auto it = m_spk_managers.find(PQScriptPubKeyMan::ManagerID());
+    return it == m_spk_managers.end() ? nullptr : dynamic_cast<PQScriptPubKeyMan*>(it->second.get());
+}
+
+PQScriptPubKeyMan& CWallet::LoadPQScriptPubKeyMan()
+{
+    if (PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan()) return *pq;
+    auto manager = std::make_unique<PQScriptPubKeyMan>(*this);
+    PQScriptPubKeyMan& ref = *manager;
+    m_spk_managers[PQScriptPubKeyMan::ManagerID()] = std::move(manager);
+    return ref;
+}
+
+util::Result<PQScriptPubKeyMan*> CWallet::GetOrCreatePQScriptPubKeyMan()
+{
+    LOCK(cs_wallet);
+    PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
+    if (pq && pq->IsSetUp()) return pq;
+    if (IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+        return util::Error{_("Error: this wallet has private keys disabled and cannot hold post-quantum keys.")};
+    }
+    if (IsLocked()) {
+        return util::Error{_("Error: unlock the wallet first so that the post-quantum keys can be created.")};
+    }
+    pq = &LoadPQScriptPubKeyMan();
+    if (!pq->SetupGeneration()) {
+        return util::Error{_("Error: could not create the post-quantum keys.")};
+    }
+    SetWalletFlag(WALLET_FLAG_PQ_KEYS);
+    WalletLogPrintf("Created post-quantum (P2MR) keys. They are not covered by earlier backups: back up the wallet again.\n");
+    return pq;
+}
+
+bool CWallet::IsPQActive() const
+{
+    AssertLockHeld(cs_wallet);
+    if (m_last_block_processed_height < 0) return false;
+    return Params().GetConsensus().IsPQActive(m_last_block_processed_height + 1);
+}
+
+bool CWallet::IsPQPhaseA() const
+{
+    AssertLockHeld(cs_wallet);
+    if (m_last_block_processed_height < 0) return false;
+    return Params().GetConsensus().IsPQPhaseA(m_last_block_processed_height + 1);
+}
+
+bool CWallet::IsPQECOff() const
+{
+    AssertLockHeld(cs_wallet);
+    if (m_last_block_processed_height < 0) return false;
+    return Params().GetConsensus().IsPQECOff(m_last_block_processed_height + 1);
+}
+
+util::Result<CTxDestination> CWallet::GetNewPQDestination(const std::string label)
+{
+    LOCK(cs_wallet);
+    auto pq = GetOrCreatePQScriptPubKeyMan();
+    if (!pq) return util::Error{util::ErrorString(pq)};
+    auto op_dest = (*pq)->GetNewDestination(OutputType::UNKNOWN);
+    if (op_dest) SetAddressBook(*op_dest, label, AddressPurpose::RECEIVE);
+    return op_dest;
+}
+
+bool CWallet::SignPQInputs(CMutableTransaction& tx, const std::map<AnyOutputID, AnyCoin>& coins, std::map<int, bilingual_str>& input_errors) const
+{
+    AssertLockHeld(cs_wallet);
+    const PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
+    if (!pq || tx.vin.empty()) return false;
+
+    // The signature commits to the previous output of every input, so all of them are needed.
+    std::vector<CTxOut> spent_outputs;
+    spent_outputs.reserve(tx.vin.size());
+    for (const CTxIn& txin : tx.vin) {
+        const auto it = coins.find(AnyOutputID{txin.prevout});
+        if (it == coins.end() || it->second.IsMWEB() || it->second.IsNull()) return false;
+        spent_outputs.push_back(it->second.ToBTC().out);
+    }
+    if (pq->SignInputs(tx, spent_outputs, input_errors) == 0) return false;
+
+    // Completeness: every input must verify under the rules that apply once P2MR is active.
+    PrecomputedTransactionData txdata;
+    txdata.Init(tx, std::vector<CTxOut>{spent_outputs}, /*force=*/true);
+    bool complete = true;
+    for (unsigned int i = 0; i < tx.vin.size(); ++i) {
+        ScriptError serror = SCRIPT_ERR_OK;
+        const MutableTransactionSignatureChecker checker(&tx, i, spent_outputs[i].nValue, txdata, MissingDataBehavior::FAIL);
+        if (VerifyScript(tx.vin[i].scriptSig, spent_outputs[i].scriptPubKey, &tx.vin[i].scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_P2MR, checker, &serror)) {
+            input_errors.erase(i);
+        } else {
+            if (!input_errors.count(i)) input_errors[i] = Untranslated(ScriptErrorString(serror));
+            complete = false;
+        }
+    }
+    return complete;
+}
+
 util::Result<CTxDestination> CWallet::GetNewDestination(const OutputType type, const std::string label)
 {
     LOCK(cs_wallet);
+    if (type != OutputType::MWEB && IsPQActive()) {
+        // BTCOIL-PQ-001: from PQHeight every new receive address is post-quantum (P2MR).
+        return GetNewPQDestination(label);
+    }
     auto spk_man = GetScriptPubKeyMan(type, /*internal=*/false);
     if (!spk_man) {
         return util::Error{strprintf(_("Error: No %s addresses available."), FormatOutputType(type))};
@@ -4467,6 +4604,9 @@ std::optional<bool> CWallet::IsInternalScriptPubKeyMan(ScriptPubKeyMan* spk_man)
     if (IsLegacy()) {
         return std::nullopt;
     }
+
+    // The post-quantum manager serves both receiving and change addresses.
+    if (dynamic_cast<PQScriptPubKeyMan*>(spk_man)) return std::nullopt;
 
     const auto desc_spk_man = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man);
     if (!desc_spk_man) {

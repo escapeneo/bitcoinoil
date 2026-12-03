@@ -21,6 +21,7 @@
 #ifdef USE_SQLITE
 #include <wallet/sqlite.h>
 #endif
+#include <wallet/pqscriptpubkeyman.h>
 #include <wallet/wallet.h>
 
 #include <atomic>
@@ -47,6 +48,11 @@ const std::string LOCKED_UTXO{"lockedutxo"};
 const std::string MASTER_KEY{"mkey"};
 const std::string MINVERSION{"minversion"};
 const std::string MWEB_SENDER_KEY_INDEX{"mweb_sender_key_index"};
+const std::string PQ_CHECK{"pqcheck"};
+const std::string PQ_CSECRET{"pqcsecret"};
+const std::string PQ_KEY{"pqkey"};
+const std::string PQ_NEXT{"pqnext"};
+const std::string PQ_SECRET{"pqsecret"};
 const std::string MWEB_SPEND_KEY_SCRUB{"mweb_spend_key_scrub"};
 const std::string NAME{"name"};
 const std::string OLD_KEY{"wkey"};
@@ -272,6 +278,33 @@ bool WalletBatch::WriteDescriptorKey(const uint256& desc_id, const CPubKey& pubk
     key.insert(key.end(), privkey.begin(), privkey.end());
 
     return WriteIC(std::make_pair(DBKeys::WALLETDESCRIPTORKEY, std::make_pair(desc_id, pubkey)), std::make_pair(privkey, Hash(key)), false);
+}
+
+bool WalletBatch::WritePQSecret(const std::vector<unsigned char>& secret)
+{
+    return WriteIC(DBKeys::PQ_SECRET, secret);
+}
+
+bool WalletBatch::WritePQCryptedSecret(const std::vector<unsigned char>& crypted_secret)
+{
+    if (!WriteIC(DBKeys::PQ_CSECRET, crypted_secret)) return false;
+    EraseIC(DBKeys::PQ_SECRET); // the plaintext record, if there was one
+    return true;
+}
+
+bool WalletBatch::WritePQCheckPubKey(const std::vector<unsigned char>& pubkey)
+{
+    return WriteIC(DBKeys::PQ_CHECK, pubkey);
+}
+
+bool WalletBatch::WritePQKey(uint32_t account, uint32_t index, const std::vector<unsigned char>& pubkey)
+{
+    return WriteIC(std::make_pair(DBKeys::PQ_KEY, std::make_pair(account, index)), pubkey);
+}
+
+bool WalletBatch::WritePQNextIndex(uint32_t account, uint32_t next)
+{
+    return WriteIC(std::make_pair(DBKeys::PQ_NEXT, account), next);
 }
 
 bool WalletBatch::WriteCryptedDescriptorKey(const uint256& desc_id, const CPubKey& pubkey, const std::vector<unsigned char>& secret)
@@ -947,6 +980,33 @@ ReadKeyValue(CWallet* pwallet, DataStream& ssKey, CDataStream& ssValue,
 
             wss.m_descriptor_crypt_keys.insert(std::make_pair(std::make_pair(desc_id, pubkey.GetID()), std::make_pair(pubkey, privkey)));
             wss.fIsEncrypted = true;
+        } else if (strType == DBKeys::PQ_SECRET || strType == DBKeys::PQ_CSECRET || strType == DBKeys::PQ_CHECK) {
+            std::vector<unsigned char> data;
+            ssValue >> data;
+            PQScriptPubKeyMan& pq = pwallet->LoadPQScriptPubKeyMan();
+            const bool ok = strType == DBKeys::PQ_SECRET ? pq.LoadSecret(data) : strType == DBKeys::PQ_CSECRET ? pq.LoadCryptedSecret(data) : pq.LoadCheckPubKey(data);
+            if (!ok) {
+                strErr = "Error reading wallet database: invalid post-quantum key record";
+                return false;
+            }
+            if (strType == DBKeys::PQ_CSECRET) wss.fIsEncrypted = true;
+        } else if (strType == DBKeys::PQ_KEY) {
+            std::pair<uint32_t, uint32_t> id;
+            ssKey >> id;
+            std::vector<unsigned char> pubkey;
+            ssValue >> pubkey;
+            if (!pwallet->LoadPQScriptPubKeyMan().LoadKey(id.first, id.second, pubkey)) {
+                strErr = "Error reading wallet database: invalid post-quantum public key record";
+                return false;
+            }
+        } else if (strType == DBKeys::PQ_NEXT) {
+            uint32_t account, next;
+            ssKey >> account;
+            ssValue >> next;
+            if (!pwallet->LoadPQScriptPubKeyMan().LoadNextIndex(account, next)) {
+                strErr = "Error reading wallet database: invalid post-quantum index record";
+                return false;
+            }
         } else if (strType == DBKeys::LOCKED_UTXO) {
             // Records written before MWEB hold a bare outpoint (36 bytes). The
             // current format puts a type byte first: 37 bytes for an outpoint,

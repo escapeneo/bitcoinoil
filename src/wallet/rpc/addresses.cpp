@@ -46,6 +46,15 @@ RPCHelpMan getnewaddress()
     const std::string label{LabelFromValue(request.params[0])};
 
     OutputType output_type = pwallet->m_default_address_type;
+    if (!request.params[1].isNull() && request.params[1].get_str() == "p2mr") {
+        // BTCOIL-PQ-001: a post-quantum address, available at any height. Coins must not be sent to it
+        // before the upgrade activates (nodes do not relay such payments).
+        auto op_dest = pwallet->GetNewPQDestination(label);
+        if (!op_dest) {
+            throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(op_dest).original);
+        }
+        return EncodeDestination(*op_dest);
+    }
     if (!request.params[1].isNull()) {
         std::optional<OutputType> parsed = ParseOutputType(request.params[1].get_str());
         if (!parsed) {
@@ -482,7 +491,14 @@ public:
     }
 
     UniValue operator()(const WitnessV1Taproot& id) const { return UniValue(UniValue::VOBJ); }
-    UniValue operator()(const WitnessUnknown& id) const { return UniValue(UniValue::VOBJ); }
+    UniValue operator()(const WitnessUnknown& id) const
+    {
+        // "isscript" is not optional in the documented result. A witness v2 32-byte program is a
+        // P2MR script tree (BTCOIL-PQ-001); other unknown programs are reported as not a script.
+        UniValue obj(UniValue::VOBJ);
+        obj.pushKV("isscript", id.version == 2 && id.length == 32);
+        return obj;
+    }
 };
 
 static UniValue DescribeWalletAddress(const CWallet& wallet, const CTxDestination& dest)

@@ -306,6 +306,9 @@ CoinsResult AvailableCoins(const CWallet& wallet,
                 // it is safe to assume that this input is solvable if input_bytes is greater -1.
                 bool solvable = input_bytes > -1;
                 bool spendable = ((mine & ISMINE_SPENDABLE) != ISMINE_NO) || (((mine & ISMINE_WATCH_ONLY) != ISMINE_NO) && (coinControl && coinControl->fAllowWatchOnly && solvable));
+                // BTCOIL-PQ-001: after the EC switch-off only P2MR outputs can be spent. Everything else
+                // is frozen by consensus, so it must not be selected (the transaction would be invalid).
+                if (wallet.IsPQECOff() && !txout.scriptPubKey.IsPayToMerkleRoot()) spendable = false;
 
                 // Filter by spendable outputs only
                 if (!spendable && only_spendable) continue;
@@ -872,6 +875,26 @@ util::Result<CreatedTransactionResult> CreateTransaction(
 {
     if (vecSend.empty()) {
         return util::Error{_("Transaction must have at least one recipient")};
+    }
+
+    // BTCOIL-PQ-001: refuse payments the network would reject or that would be unsafe.
+    {
+        LOCK(wallet.cs_wallet);
+        const bool pq_active = wallet.IsPQActive();
+        const bool phase_a = wallet.IsPQPhaseA();
+        for (const CRecipient& recipient : vecSend) {
+            if (recipient.IsMWEB()) {
+                if (pq_active) return util::Error{_("MWEB is paused by the post-quantum upgrade: payments to MWEB addresses are not possible")};
+                continue;
+            }
+            const CScript& script = recipient.GetScript();
+            if (!pq_active && script.IsPayToMerkleRoot()) {
+                return util::Error{_("Post-quantum (P2MR) addresses cannot be paid before the post-quantum upgrade activates: until then anyone could spend such an output")};
+            }
+            if (phase_a && !script.IsPayToMerkleRoot() && !script.IsUnspendable()) {
+                return util::Error{_("Since the post-quantum upgrade, payments can only be sent to post-quantum (P2MR) addresses")};
+            }
+        }
     }
 
     if (std::any_of(vecSend.cbegin(), vecSend.cend(), [](const auto& recipient){ return recipient.nAmount < 0; })) {

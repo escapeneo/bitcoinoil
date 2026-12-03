@@ -77,6 +77,11 @@ extern const std::string LOCKED_UTXO;
 extern const std::string MASTER_KEY;
 extern const std::string MINVERSION;
 extern const std::string MWEB_SENDER_KEY_INDEX;
+extern const std::string PQ_CHECK;
+extern const std::string PQ_CSECRET;
+extern const std::string PQ_KEY;
+extern const std::string PQ_NEXT;
+extern const std::string PQ_SECRET;
 extern const std::string MWEB_SPEND_KEY_SCRUB;
 extern const std::string NAME;
 extern const std::string OLD_KEY;
@@ -295,6 +300,13 @@ public:
     bool ErasePool(int64_t nPool);
 
     bool WriteMinVersion(int nVersion);
+
+    //! BTCOIL-PQ-001 post-quantum key records (see PQScriptPubKeyMan).
+    bool WritePQSecret(const std::vector<unsigned char>& secret);
+    bool WritePQCryptedSecret(const std::vector<unsigned char>& crypted_secret);
+    bool WritePQCheckPubKey(const std::vector<unsigned char>& pubkey);
+    bool WritePQKey(uint32_t account, uint32_t index, const std::vector<unsigned char>& pubkey);
+    bool WritePQNextIndex(uint32_t account, uint32_t next);
 
     bool WriteDescriptorKey(const uint256& desc_id, const CPubKey& pubkey, const CPrivKey& privkey);
     bool WriteCryptedDescriptorKey(const uint256& desc_id, const CPubKey& pubkey, const std::vector<unsigned char>& secret);

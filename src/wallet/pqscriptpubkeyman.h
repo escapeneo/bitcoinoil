@@ -1,0 +1,92 @@
+// Copyright (c) 2026 The BitcoinOil developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#ifndef BITCOINOIL_WALLET_PQSCRIPTPUBKEYMAN_H
+#define BITCOINOIL_WALLET_PQSCRIPTPUBKEYMAN_H
+
+#include <crypto/slhdsa.h>
+#include <script/p2mr.h>
+#include <wallet/scriptpubkeyman.h>
+
+#include <map>
+#include <utility>
+#include <vector>
+
+namespace wallet {
+
+/** BTCOIL-PQ-001: keys and addresses for single-key post-quantum (P2MR + SLH-DSA) outputs.
+ *
+ *  One 32-byte secret per wallet, generated from fresh entropy (it is NOT derived from the BIP 32 seed,
+ *  so a wallet backup made before this manager was created does not contain it). Keys are derived with
+ *  p2mr::DeriveKey(secret, account, index): account 0 for receiving, account 1 for change.
+ *
+ *  The public key of every derived index is stored, so addresses can be recognised and handed out while
+ *  the wallet is locked. Deriving new keys and signing need the secret.
+ */
+class PQScriptPubKeyMan : public ScriptPubKeyMan
+{
+public:
+    //! Number of unused keys kept derived ahead of the next index, per account.
+    static constexpr uint32_t LOOKAHEAD = 20;
+    static constexpr uint32_t ACCOUNT_RECEIVE = 0;
+    static constexpr uint32_t ACCOUNT_CHANGE = 1;
+
+    explicit PQScriptPubKeyMan(WalletStorage& storage) : ScriptPubKeyMan(storage) {}
+
+    //! The id under which the (single) manager is registered in the wallet.
+    static uint256 ManagerID();
+
+    //! Create the secret and the first keys. Fails if already set up or if the wallet is locked.
+    bool SetupGeneration(bool force = false) override;
+    bool IsSetUp() const;
+
+    util::Result<CTxDestination> GetNewDestination(const OutputType type) override;
+    util::Result<CTxDestination> GetReservedDestination(const OutputType type, const bool internal, int64_t& index, CKeyPool& keypool) override;
+    isminetype IsMine(const GenericAddress& script) const override;
+    bool CheckDecryptionKey(const CKeyingMaterial& master_key, bool accept_no_keys = false) override;
+    bool Encrypt(const CKeyingMaterial& master_key, WalletBatch* batch) override;
+    bool TopUp(unsigned int size = 0) override;
+    std::vector<WalletDestination> MarkUnusedAddresses(const GenericAddress& script) override;
+    bool CanGetAddresses(const KeyPurpose purpose) const override;
+    bool HavePrivateKeys() const override { return IsSetUp(); }
+    unsigned int GetKeyPoolSize() const override;
+    std::unique_ptr<SigningProvider> GetSolvingProvider(const GenericAddress& dest_addr) const override;
+    bool CanProvide(const GenericAddress& dest_addr, SignatureData& sigdata) override;
+    uint256 GetID() const override { return ManagerID(); }
+    std::unordered_set<GenericAddress, SaltedGenericAddressHasher> GetScriptPubKeys() const override;
+
+    /** Sign every input of tx that spends one of this manager's outputs. spent_outputs holds the previous
+     *  output of every input. Returns the number of inputs signed; failures are reported in input_errors. */
+    int SignInputs(CMutableTransaction& tx, const std::vector<CTxOut>& spent_outputs, std::map<int, bilingual_str>& input_errors) const;
+
+    //! Next index that will be handed out for an account.
+    uint32_t GetNextIndex(uint32_t account) const;
+
+    // Loading from the wallet database.
+    bool LoadSecret(const std::vector<unsigned char>& secret);
+    bool LoadCryptedSecret(const std::vector<unsigned char>& crypted_secret);
+    bool LoadCheckPubKey(const std::vector<unsigned char>& pubkey);
+    bool LoadKey(uint32_t account, uint32_t index, const std::vector<unsigned char>& pubkey);
+    bool LoadNextIndex(uint32_t account, uint32_t next);
+
+private:
+    mutable RecursiveMutex cs_pq;
+    CKeyingMaterial m_secret GUARDED_BY(cs_pq);                    //!< plaintext secret (unencrypted wallets)
+    std::vector<unsigned char> m_crypted_secret GUARDED_BY(cs_pq); //!< encrypted secret (encrypted wallets)
+    slhdsa::PublicKey m_check_pubkey GUARDED_BY(cs_pq){};          //!< public key of (0, 0): identifies the secret
+    bool m_have_check_pubkey GUARDED_BY(cs_pq){false};
+    bool m_decryption_checked GUARDED_BY(cs_pq){false};
+    std::map<std::pair<uint32_t, uint32_t>, slhdsa::PublicKey> m_keys GUARDED_BY(cs_pq);
+    std::map<CScript, std::pair<uint32_t, uint32_t>> m_scripts GUARDED_BY(cs_pq);
+    uint32_t m_next[2] GUARDED_BY(cs_pq){0, 0};
+
+    uint256 SecretIV() const EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
+    bool GetSecret(CKeyingMaterial& secret) const EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
+    void AddKey(uint32_t account, uint32_t index, const slhdsa::PublicKey& pubkey) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
+    util::Result<CTxDestination> NextDestination(uint32_t account, uint32_t* index_out = nullptr) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
+};
+
+} // namespace wallet
+
+#endif // BITCOINOIL_WALLET_PQSCRIPTPUBKEYMAN_H
