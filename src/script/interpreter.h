@@ -146,6 +146,10 @@ enum : uint32_t {
     // BTCO BTCOIL-PQ-001: validate Pay-to-Merkle-Root (BIP 360, witness v2) spends
     SCRIPT_VERIFY_P2MR = (1U << 21),
 
+    // BTCO BTCOIL-PQ-001: secp256k1 signatures are switched off. Executing any ECDSA/Schnorr signature
+    // opcode, or a Taproot key-path spend, fails the script (even with an empty signature).
+    SCRIPT_VERIFY_NO_EC = (1U << 22),
+
     // Constants to point to the highest flag in use. Add new flags above this line.
     //
     SCRIPT_VERIFY_END_MARKER

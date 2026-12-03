@@ -507,6 +507,12 @@ public:
         consensus.nLegacyBlocksBefore = -1;
         consensus.nAsertHeight = opts.asert_height.value_or(Consensus::ASERT_DISABLED);
         consensus.MWEBHeight = opts.mweb_height.value_or(std::numeric_limits<int>::max());
+        if (opts.pq_height) {
+            // Mainnet plan: Phase A one week (2,016 blocks) and EC switch-off four weeks (6,720 blocks) after PQHeight.
+            consensus.PQHeight = *opts.pq_height;
+            consensus.PQPhaseAHeight = *opts.pq_height + opts.pq_phase_a_delay.value_or(2016);
+            consensus.PQECOffHeight = *opts.pq_height + opts.pq_ec_off_delay.value_or(6720);
+        }
         consensus.nAsertHalfLife = opts.asert_half_life.value_or(Consensus::ASERT_HALF_LIFE);
 
         pchMessageStart[0] = 0xfe;

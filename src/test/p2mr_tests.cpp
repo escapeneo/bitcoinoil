@@ -214,4 +214,48 @@ BOOST_AUTO_TEST_CASE(p2mr_signed_tapscript_leaf_precompute)
     BOOST_CHECK(!VerifyScript(CScript(), spk, &tx.vin[0].scriptWitness, P2MR_FLAGS, checker_bad, &err));
 }
 
+// SCRIPT_VERIFY_NO_EC: executing any secp256k1 signature opcode fails, even with an empty signature.
+BOOST_AUTO_TEST_CASE(no_ec_flag)
+{
+    ScriptError err;
+    const unsigned int flags = P2MR_FLAGS | SCRIPT_VERIFY_NO_EC;
+    const std::vector<unsigned char> key32(32, 0x02);
+    const uint256 hsib = ComputeTapleafHash(0xc0, Bytes({OP_RETURN}));
+    auto spend_leaf = [&](const CScript& leaf_script, std::vector<std::vector<unsigned char>> args, unsigned int f) {
+        const std::vector<unsigned char> leaf(leaf_script.begin(), leaf_script.end());
+        const uint256 root = ComputeTapbranchHash(ComputeTapleafHash(0xc0, leaf), hsib);
+        CScriptWitness w;
+        w.stack = std::move(args);
+        w.stack.push_back(leaf);
+        w.stack.push_back(Control(0xc0, {hsib}));
+        return Verify(P2MRScriptPubKey(root), w, f, err);
+    };
+    // A leaf without signature opcodes is unaffected.
+    BOOST_CHECK(spend_leaf(CScript() << OP_TRUE, {}, flags));
+    // A signature opcode in a branch that is not executed is unaffected.
+    BOOST_CHECK(spend_leaf(CScript() << OP_0 << OP_IF << key32 << OP_CHECKSIG << OP_ELSE << OP_1 << OP_ENDIF, {}, flags));
+    // Executed CHECKSIG with an empty signature: "false" without the flag, hard failure with it.
+    const CScript checksig_not = CScript() << key32 << OP_CHECKSIG << OP_NOT;
+    BOOST_CHECK(spend_leaf(checksig_not, {{}}, P2MR_FLAGS));
+    BOOST_CHECK(!spend_leaf(checksig_not, {{}}, flags));
+    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_EC_DISABLED);
+    BOOST_CHECK(!spend_leaf(CScript() << OP_0 << key32 << OP_CHECKSIGADD << OP_NOT, {{}}, flags));
+    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_EC_DISABLED);
+
+    // Taproot key path.
+    CScriptWitness keypath;
+    keypath.stack = {std::vector<unsigned char>(64, 0x01)};
+    const CScript p2tr = CScript() << OP_1 << key32;
+    BOOST_CHECK(!Verify(p2tr, keypath, flags, err));
+    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_EC_DISABLED);
+
+    // Legacy and witness v0: bare CHECKSIG / CHECKMULTISIG.
+    const std::vector<unsigned char> key33(33, 0x02);
+    CScriptWitness none;
+    BOOST_CHECK(!VerifyScript(CScript() << OP_0, CScript() << key33 << OP_CHECKSIG << OP_NOT, &none, flags, BaseSignatureChecker(), &err));
+    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_EC_DISABLED);
+    BOOST_CHECK(!VerifyScript(CScript() << OP_0 << OP_0, CScript() << OP_1 << key33 << OP_1 << OP_CHECKMULTISIG << OP_NOT, &none, flags, BaseSignatureChecker(), &err));
+    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_EC_DISABLED);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

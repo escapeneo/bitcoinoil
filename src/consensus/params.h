@@ -196,6 +196,21 @@ struct Params {
     /** The height is that of the candidate block, not its parent. */
     bool IsAsertEnabled(int height) const { return height >= nAsertHeight; }
 
+    /** BTCOIL-PQ-001 post-quantum upgrade. All three are heights of the candidate block.
+     *  Disabled on every network until an activation height is chosen.
+     *  PQHeight:       P2MR (witness v2) and the SLH-DSA leaf are validated; MWEB is paused
+     *                  (no peg-ins, no new MWEB outputs).
+     *  PQPhaseAHeight: new outputs must be P2MR (or unspendable, or the MWEB HogAddr).
+     *  PQECOffHeight:  every secp256k1 signature check fails; the MWEB block must be empty. */
+    int PQHeight{std::numeric_limits<int>::max()};
+    int PQPhaseAHeight{std::numeric_limits<int>::max()};
+    int PQECOffHeight{std::numeric_limits<int>::max()};
+    bool IsPQActive(int height) const { return height >= PQHeight; }
+    bool IsPQPhaseA(int height) const { return height >= PQPhaseAHeight; }
+    bool IsPQECOff(int height) const { return height >= PQECOffHeight; }
+    /** True when height is the first block of any PQ stage. */
+    bool IsPQBoundary(int height) const { return height == PQHeight || height == PQPhaseAHeight || height == PQECOffHeight; }
+
     /**
      * Check whether or not to allow legacy blocks at the given height.
      * @param nHeight Height of the block to check.
