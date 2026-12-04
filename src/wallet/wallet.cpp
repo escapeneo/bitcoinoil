@@ -3337,13 +3337,26 @@ util::Result<CTxDestination> CWallet::GetNewPQDestination(const std::string labe
     return op_dest;
 }
 
-std::optional<bilingual_str> CWallet::CheckPQOutputRules(const std::vector<CTxOut>& vout, bool has_mweb) const
+std::optional<bilingual_str> CWallet::CheckPQOutputRules(const CMutableTransaction& tx) const
 {
     AssertLockHeld(cs_wallet);
     const bool pq_active = IsPQActive();
     const bool phase_a = IsPQPhaseA();
-    if (pq_active && has_mweb) return _("MWEB is paused by the post-quantum upgrade: this transaction cannot be created");
-    for (const CTxOut& txout : vout) {
+    if (pq_active && !tx.mweb_tx.IsNull()) {
+        // Same rule as CheckPQBlockRules: during the exit window MWEB may only be left, to P2MR.
+        if (IsPQECOff()) return _("MWEB is closed since the classical switch-off: MWEB coins are frozen");
+        bool exit_only = tx.mweb_tx.outputs.empty() && !tx.mweb_tx.kernels.empty();
+        for (const mw::MutableKernel& kernel : tx.mweb_tx.kernels) {
+            if (kernel.pegin.value_or(0) != 0 || kernel.pegouts.empty()) exit_only = false;
+            for (const mw::PegOutRecipient& pegout : kernel.pegouts) {
+                if (!pegout.script.IsPayToMerkleRoot()) exit_only = false;
+            }
+        }
+        if (!exit_only) {
+            return _("MWEB is paused by the post-quantum upgrade: MWEB coins can only be pegged out in full to a post-quantum (P2MR) address (see exitmweb)");
+        }
+    }
+    for (const CTxOut& txout : tx.vout) {
         const CScript& script = txout.scriptPubKey;
         if (pq_active && script.IsMWEBPegin()) return _("MWEB is paused by the post-quantum upgrade: this transaction cannot be created");
         if (!pq_active && script.IsPayToMerkleRoot()) {

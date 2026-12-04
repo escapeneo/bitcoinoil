@@ -389,6 +389,107 @@ RPCHelpMan sendtoaddress()
     };
 }
 
+/** BTCOIL-PQ-001: peg every MWEB coin of the wallet out to one P2MR address during the MWEB exit window. */
+RPCHelpMan exitmweb()
+{
+    return RPCHelpMan{"exitmweb",
+                "\nMove every MWEB coin of this wallet out of MWEB, to one post-quantum (P2MR) address.\n"
+                "MWEB is paused by the post-quantum upgrade. From the activation height up to the classical switch-off\n"
+                "(the MWEB exit window), MWEB coins can only be pegged out to a P2MR address, in full, with no MWEB change.\n"
+                "After the switch-off MWEB coins are frozen. The fee is taken from the amount pegged out." +
+        HELP_REQUIRING_PASSPHRASE,
+                {
+                    {"address", RPCArg::Type::STR, RPCArg::DefaultHint{"a new P2MR address of this wallet"}, "The P2MR (post-quantum) address to receive the coins."},
+                    {"fee_rate", RPCArg::Type::AMOUNT, RPCArg::DefaultHint{"not set, fall back to wallet fee estimation"}, "Specify a fee rate in " + CURRENCY_ATOM + "/vB."},
+                },
+                RPCResult{
+                    RPCResult::Type::OBJ, "", "",
+                    {
+                        {RPCResult::Type::STR_HEX, "txid", "The transaction id."},
+                        {RPCResult::Type::STR, "address", "The P2MR address that receives the coins."},
+                        {RPCResult::Type::STR_AMOUNT, "amount", "The amount pegged out, after the fee."},
+                        {RPCResult::Type::STR_AMOUNT, "fee", "The fee paid."},
+                        {RPCResult::Type::NUM, "inputs", "The number of MWEB coins spent."},
+                    },
+                },
+                RPCExamples{
+                    HelpExampleCli("exitmweb", "") +
+                    HelpExampleCli("exitmweb", "\"" + EXAMPLE_ADDRESS[0] + "\"")
+                },
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
+{
+    std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
+    if (!pwallet) return UniValue::VNULL;
+    pwallet->BlockUntilSyncedToCurrentChain();
+
+    if (pwallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Error: Private keys are disabled for this wallet");
+    }
+    EnsureWalletIsUnlocked(*pwallet);
+
+    LOCK(pwallet->cs_wallet);
+    if (!pwallet->IsPQActive()) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "MWEB is not paused yet: before the post-quantum upgrade, spend MWEB coins with sendtoaddress");
+    }
+    if (pwallet->IsPQECOff()) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "The MWEB exit window has closed with the classical switch-off: MWEB coins are frozen");
+    }
+
+    CTxDestination dest;
+    if (request.params[0].isNull()) {
+        auto op_dest = pwallet->GetNewPQDestination("");
+        if (!op_dest) throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, util::ErrorString(op_dest).original);
+        dest = *op_dest;
+    } else {
+        dest = DecodeDestination(request.params[0].get_str());
+        if (!IsValidDestination(dest)) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid BitcoinOil address: " + request.params[0].get_str());
+        }
+    }
+    if (!GetScriptForDestination(dest).IsPayToMerkleRoot()) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "MWEB coins can only be pegged out to a post-quantum (P2MR) address during the MWEB exit window");
+    }
+
+    CCoinControl coin_control;
+    coin_control.m_pq_mweb_exit = true;
+    SetFeeEstimateMode(*pwallet, coin_control, /*conf_target=*/UniValue::VNULL, /*estimate_mode=*/UniValue::VNULL, /*fee_rate=*/request.params[1], /*override_min_fee=*/false);
+
+    CAmount total{0};
+    int num_inputs{0};
+    for (const AnyWalletUTXO& coin : AvailableCoins(*pwallet, &coin_control, /*feerate=*/std::nullopt, /*nMinimumAmount=*/0).All()) {
+        if (!coin.IsMWEB()) continue;
+        coin_control.Select(coin.GetID());
+        total += coin.GetValue();
+        ++num_inputs;
+    }
+    if (num_inputs == 0) {
+        throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "This wallet has no confirmed MWEB coins to peg out");
+    }
+    coin_control.m_allow_other_inputs = false; // exactly the MWEB coins selected above
+
+    std::vector<CRecipient> recipients{CRecipient{GenericAddress(dest), total, /*fSubtractFeeFromAmount=*/true}};
+    auto res = CreateTransaction(*pwallet, recipients, /*change_pos=*/-1, coin_control, std::nullopt, std::nullopt, /*sign=*/true);
+    if (!res) {
+        throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(res).original);
+    }
+    // The consensus rule allows no MWEB output: everything must leave by the peg-out and the fee.
+    if (!res->tx.mweb_tx.outputs.empty() || !res->tx.vin.empty() || !res->tx.vout.empty()) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Could not build a peg-out without MWEB change");
+    }
+    const CTransactionRef tx = MakeTransactionRef(res->tx);
+    pwallet->CommitTransaction(tx, {}, /*orderForm=*/{});
+
+    UniValue result(UniValue::VOBJ);
+    result.pushKV("txid", tx->GetHash().GetHex());
+    result.pushKV("address", EncodeDestination(dest));
+    result.pushKV("amount", ValueFromAmount(total - res->fee));
+    result.pushKV("fee", ValueFromAmount(res->fee));
+    result.pushKV("inputs", num_inputs);
+    return result;
+},
+    };
+}
+
 RPCHelpMan sendmany()
 {
     return RPCHelpMan{"sendmany",
@@ -1690,7 +1791,7 @@ RPCHelpMan sendall()
             }
 
             // BTCOIL-PQ-001: sendall builds its transaction without CreateTransaction; apply the same output rules.
-            if (const auto error = WITH_LOCK(pwallet->cs_wallet, return pwallet->CheckPQOutputRules(draft.tx.vout, !draft.tx.mweb_tx.IsNull()))) {
+            if (const auto error = WITH_LOCK(pwallet->cs_wallet, return pwallet->CheckPQOutputRules(draft.tx))) {
                 throw JSONRPCError(RPC_WALLET_ERROR, error->original);
             }
 

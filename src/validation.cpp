@@ -281,20 +281,74 @@ static unsigned int GetPQScriptFlags(int height, const Consensus::Params& params
     return flags;
 }
 
+/** BTCOIL-PQ-001: MWEB kernel rules from PQHeight. Kernels are committed by the MWEB header (kernel root),
+ *  so these rules can mark a block invalid. Exit window (PQHeight <= height < PQECOffHeight): every kernel
+ *  must peg out, carry no peg-in, and pay every peg-out to a P2MR script. From PQECOffHeight no kernel is
+ *  allowed: kernels are Schnorr-signed. */
+static bool CheckPQMWEBKernels(const std::vector<mw::Kernel>& kernels, int height, const Consensus::Params& params, std::string& reason, std::string& debug)
+{
+    if (kernels.empty()) return true;
+    if (params.IsPQECOff(height)) {
+        reason = "pq-mweb-paused";
+        debug = "MWEB is closed after the classical switch-off";
+        return false;
+    }
+    for (const mw::Kernel& kernel : kernels) {
+        // GetPegIn() rather than HasPegIn(): a zero peg-in must not decide validity by its encoding.
+        if (kernel.GetPegIn() != 0) {
+            reason = "pq-mweb-exit-only";
+            debug = "peg-in during the MWEB exit window";
+            return false;
+        }
+        if (kernel.GetPegOuts().empty()) {
+            reason = "pq-mweb-exit-only";
+            debug = "MWEB kernel without a peg-out during the MWEB exit window";
+            return false;
+        }
+        for (const PegOutCoin& pegout : kernel.GetPegOuts()) {
+            if (!pegout.GetScriptPubKey().IsPayToMerkleRoot()) {
+                reason = "pq-mweb-exit-only";
+                debug = "MWEB peg-out to a script that is not P2MR";
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 /** BTCOIL-PQ-001: output and MWEB rules for a transaction in a block at the given height
  *  (or, for the mempool, the next block). Returns false and sets reason on violation. */
 bool CheckPQTransactionRules(const CTransaction& tx, int height, const Consensus::Params& params, std::string& reason)
 {
     if (!params.IsPQActive(height)) return true;
-    // MWEB is paused: no peg-ins and no MWEB transactions at all.
-    if (tx.HasMWEBTx()) {
-        reason = "pq-mweb-paused";
-        return false;
-    }
+    // MWEB: no peg-ins from PQHeight. Transactions in a block never carry MWEB data (the MWEB part is in the
+    // extension block, checked by CheckPQBlockRules); a mempool transaction does, and must follow the same rules.
     for (const CTxOut& txout : tx.vout) {
         if (txout.scriptPubKey.IsMWEBPegin()) {
             reason = "pq-mweb-paused";
             return false;
+        }
+    }
+    if (tx.HasMWEBTx()) {
+        std::string debug;
+        if (!CheckPQMWEBKernels(tx.mweb_tx.m_transaction->GetKernels(), height, params, reason, debug)) return false;
+        if (!tx.mweb_tx.m_transaction->GetOutputs().empty()) {
+            reason = params.IsPQECOff(height) ? "pq-mweb-paused" : "pq-mweb-exit-only";
+            return false;
+        }
+        if (tx.mweb_tx.m_transaction->GetKernels().empty()) {
+            // Inputs without a kernel cannot balance; never relay an MWEB transaction without one.
+            reason = params.IsPQECOff(height) ? "pq-mweb-paused" : "pq-mweb-exit-only";
+            return false;
+        }
+    }
+    // The HogEx outputs after the first are the peg-outs of the block. They are committed by the merkle root.
+    if (tx.IsHogEx()) {
+        for (size_t i = 1; i < tx.vout.size(); ++i) {
+            if (!tx.vout[i].scriptPubKey.IsPayToMerkleRoot()) {
+                reason = "pq-mweb-exit-only";
+                return false;
+            }
         }
     }
     if (!params.IsPQPhaseA(height)) return true;
@@ -310,9 +364,13 @@ bool CheckPQTransactionRules(const CTransaction& tx, int height, const Consensus
     return true;
 }
 
-/** BTCOIL-PQ-001: block-level rules. Called from ContextualCheckBlock and again from ConnectBlock, so
- *  blocks stored by an older release are checked too when they are connected. */
-bool CheckPQBlockRules(const CBlock& block, int height, const Consensus::Params& params, BlockValidationState& state)
+/** BTCOIL-PQ-001: block-level rules.
+ *  Called from ContextualCheckBlock (body_authenticated = false) and again from ConnectBlock after the MWEB
+ *  block has been applied (body_authenticated = true), so blocks stored by an older release are checked too.
+ *  MWEB inputs and outputs are only authenticated against the MWEB header (output and leaf-set roots) when the
+ *  block is applied. Before that a non-empty body may be a mutation of a valid block, so it is BLOCK_MUTATED;
+ *  after that it is a rule violation of the committed block, so it is BLOCK_CONSENSUS. */
+bool CheckPQBlockRules(const CBlock& block, int height, const Consensus::Params& params, BlockValidationState& state, bool body_authenticated)
 {
     if (!params.IsPQActive(height)) return true;
     std::string reason;
@@ -323,14 +381,20 @@ bool CheckPQBlockRules(const CBlock& block, int height, const Consensus::Params&
     }
     if (!block.mweb_block.IsNull()) {
         const auto& mweb = block.mweb_block.m_block;
-        // MWEB is paused: the extension block must be empty. Kernels are committed by the MWEB header
-        // (kernel root), so a block with kernels is invalid. Inputs and outputs are not committed at this
-        // point, so a non-empty body there may be a mutation of a valid block: do not mark the hash invalid.
-        if (!mweb->GetKernels().empty()) {
-            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "pq-mweb-paused", "MWEB is paused by the post-quantum upgrade");
+        const bool ec_off = params.IsPQECOff(height);
+        std::string debug;
+        // Kernels are committed by the MWEB header (kernel root, checked in MWEB::Node::ContextualCheckBlock).
+        if (!CheckPQMWEBKernels(mweb->GetKernels(), height, params, reason, debug)) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, reason, debug);
         }
-        if (!mweb->GetInputs().empty() || !mweb->GetOutputs().empty()) {
-            return state.Invalid(BlockValidationResult::BLOCK_MUTATED, "pq-mweb-paused", "MWEB body is not empty while MWEB is paused");
+        const auto body_result = body_authenticated ? BlockValidationResult::BLOCK_CONSENSUS : BlockValidationResult::BLOCK_MUTATED;
+        // No new MWEB outputs from PQHeight: value can only leave MWEB (inputs = peg-outs + fees).
+        if (!mweb->GetOutputs().empty()) {
+            return state.Invalid(body_result, ec_off ? "pq-mweb-paused" : "pq-mweb-exit-only", "new MWEB outputs after the post-quantum activation");
+        }
+        // Inputs are allowed during the exit window only (they are what is pegged out).
+        if (ec_off && !mweb->GetInputs().empty()) {
+            return state.Invalid(body_result, "pq-mweb-paused", "MWEB inputs after the classical switch-off");
         }
     }
     return true;
@@ -2545,12 +2609,6 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     uint256 hashPrevBlock = pindex->pprev == nullptr ? uint256() : pindex->pprev->GetBlockHash();
     assert(hashPrevBlock == view.GetBestBlock());
 
-    // BTCOIL-PQ-001: also enforced here (not only in ContextualCheckBlock) so that a block accepted to disk
-    // by an older release cannot be connected in violation of the post-quantum rules.
-    if (!CheckPQBlockRules(block, pindex->nHeight, params.GetConsensus(), state)) {
-        return error("%s: post-quantum rules: %s", __func__, state.ToString());
-    }
-
     num_blocks_total++;
 
     // Special case for the genesis block, skipping connection of its transactions
@@ -2808,6 +2866,14 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     // MWEB: Check activation
     if (!MWEB::Node::ConnectBlock(block, m_chainman.GetParams().GetConsensus(), m_chainman, pindex->pprev, blockundo, *view.GetMWEBCacheView(), state)) {
         return false;
+    }
+
+    // BTCOIL-PQ-001: also enforced here (not only in ContextualCheckBlock) so that a block accepted to disk
+    // by an older release cannot be connected in violation of the post-quantum rules. This runs after the MWEB
+    // block was applied, which authenticates its inputs and outputs against the MWEB header: every violation
+    // found here is a property of the committed block, so it is BLOCK_CONSENSUS (never BLOCK_MUTATED).
+    if (!CheckPQBlockRules(block, pindex->nHeight, params.GetConsensus(), state, /*body_authenticated=*/true)) {
+        return error("%s: post-quantum rules: %s", __func__, state.ToString());
     }
 
     const auto time_4{SteadyClock::now()};

@@ -66,6 +66,10 @@ struct Balance {
     //! The same coins once the EC switch-off is in force: they cannot be spent under the current rules and
     //! are in none of the balances above.
     CAmount m_mine_frozen{0};
+    //! BTCOIL-PQ-001: MWEB coins during the MWEB exit window (PQHeight up to the switch-off). They can only be
+    //! pegged out to a P2MR address with exitmweb, so they are in none of the balances above. After the
+    //! switch-off they are counted in m_mine_frozen instead.
+    CAmount m_mine_mweb_exit{0};
     //! Height of the EC switch-off, or -1 before the post-quantum upgrade is active or if none is set.
     int m_pq_ec_off_height{-1};
     //! Blocks that can still include a classical spend (0 once the switch-off is in force).

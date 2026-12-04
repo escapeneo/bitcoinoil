@@ -872,6 +872,7 @@ RPCHelpMan encryptwallet();
 
 // spend
 RPCHelpMan sendtoaddress();
+RPCHelpMan exitmweb();
 RPCHelpMan sendmany();
 RPCHelpMan settxfee();
 RPCHelpMan fundrawtransaction();
@@ -1027,6 +1028,7 @@ Span<const CRPCCommand> GetWalletRPCCommands()
         {"wallet", &dumpprivkey},
         {"wallet", &dumpwallet},
         {"wallet", &encryptwallet},
+        {"wallet", &exitmweb},
         {"wallet", &getaddressesbylabel},
         {"wallet", &getaddressinfo},
         {"wallet", &getbalance},

@@ -440,20 +440,46 @@ bool CachedTxIsTrusted(const CWallet& wallet, const CWalletTx& wtx)
     return CachedTxIsTrusted(wallet, wtx, trusted_parents);
 }
 
+/** BTCOIL-PQ-001: the part of CachedTxGetAvailableCredit held in MWEB outputs. */
+static CAmount TxGetAvailableMWEBCredit(const CWallet& wallet, const CWalletTx& wtx, const isminefilter& filter) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+{
+    if (wallet.IsTxImmature(wtx)) return 0;
+    const bool allow_used_addresses = (filter & ISMINE_USED) || !wallet.IsWalletFlagSet(WALLET_FLAG_AVOID_REUSE);
+    CAmount credit{0};
+    for (const AnyOutputID& output_id : wtx.GetOutputIDs(OutputIdMode::WALLET_OUTPUTS)) {
+        if (!output_id.IsMWEB() || IsFrozenMWEBOutput(output_id.ToMWEB())) continue;
+        if (!wallet.IsSpent(output_id) && (allow_used_addresses || !wallet.IsSpentKey(wtx, output_id))) {
+            credit += OutputGetCredit(wallet, wtx, output_id, filter);
+        }
+    }
+    return credit;
+}
+
 Balance GetBalance(const CWallet& wallet, const int min_depth, bool avoid_reuse)
 {
     Balance ret;
     isminefilter reuse_filter = avoid_reuse ? ISMINE_NO : ISMINE_USED;
     {
         LOCK(wallet.cs_wallet);
+        // BTCOIL-PQ-001: from PQHeight MWEB coins cannot be spent normally: during the exit window they can only be
+        // pegged out (exitmweb), after the switch-off they are frozen. Report them apart from the other balances.
+        const bool mweb_paused{wallet.IsPQActive()};
+        const bool mweb_frozen{wallet.IsPQECOff()};
         std::set<uint256> trusted_parents;
         for (const auto& entry : wallet.mapWallet)
         {
             const CWalletTx& wtx = entry.second;
             const bool is_trusted{CachedTxIsTrusted(wallet, wtx, trusted_parents)};
             const int tx_depth{wallet.GetTxDepthInMainChain(wtx)};
-            const CAmount tx_credit_mine{CachedTxGetAvailableCredit(wallet, wtx, ISMINE_SPENDABLE | reuse_filter)};
+            CAmount tx_credit_mine{CachedTxGetAvailableCredit(wallet, wtx, ISMINE_SPENDABLE | reuse_filter)};
             const CAmount tx_credit_watchonly{CachedTxGetAvailableCredit(wallet, wtx, ISMINE_WATCH_ONLY | reuse_filter)};
+            if (mweb_paused) {
+                const CAmount mweb_credit{std::min(tx_credit_mine, TxGetAvailableMWEBCredit(wallet, wtx, ISMINE_SPENDABLE | reuse_filter))};
+                if (mweb_credit > 0 && ((is_trusted && tx_depth >= min_depth) || (!is_trusted && tx_depth == 0 && wtx.InMempool()))) {
+                    (mweb_frozen ? ret.m_mine_frozen : ret.m_mine_mweb_exit) += mweb_credit;
+                }
+                tx_credit_mine -= mweb_credit;
+            }
             if (is_trusted && tx_depth >= min_depth) {
                 ret.m_mine_trusted += tx_credit_mine;
                 ret.m_watchonly_trusted += tx_credit_watchonly;
@@ -488,7 +514,7 @@ Balance GetBalance(const CWallet& wallet, const int min_depth, bool avoid_reuse)
                 }
             }
             if (ec_off) {
-                ret.m_mine_frozen = classical_trusted + classical_immature;
+                ret.m_mine_frozen += classical_trusted + classical_immature;
                 ret.m_mine_trusted -= std::min(ret.m_mine_trusted, classical_trusted);
                 ret.m_mine_immature -= std::min(ret.m_mine_immature, classical_immature);
             } else {

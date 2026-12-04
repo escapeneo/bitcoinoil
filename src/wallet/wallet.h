@@ -880,7 +880,11 @@ public:
     bool SignPQInputs(CMutableTransaction& tx, const std::map<AnyOutputID, AnyCoin>& coins, int sighash, std::map<int, bilingual_str>& input_errors) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! Check the outputs of a transaction this wallet is about to hand out against the post-quantum stage
     //! of the next block. Returns an error message, or nullopt if they are acceptable.
-    std::optional<bilingual_str> CheckPQOutputRules(const std::vector<CTxOut>& vout, bool has_mweb) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! MWEB data is accepted from PQHeight only during the exit window, and only if it pegs out to P2MR with no
+    //! new MWEB output and no peg-in (the consensus rule of CheckPQBlockRules).
+    std::optional<bilingual_str> CheckPQOutputRules(const CMutableTransaction& tx) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! True from PQHeight up to (not including) the classical switch-off: MWEB coins can only be pegged out to P2MR.
+    bool IsPQMWEBExitWindow() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) { return IsPQActive() && !IsPQECOff(); }
 
     //! Get the SigningProvider for a script
     std::unique_ptr<SigningProvider> GetSolvingProvider(const GenericAddress& address) const;

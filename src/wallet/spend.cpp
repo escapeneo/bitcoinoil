@@ -279,8 +279,10 @@ CoinsResult AvailableCoins(const CWallet& wallet,
             }
 
             if (output_id.IsMWEB()) {
-                // BTCOIL-PQ-001: MWEB is paused from PQHeight, so MWEB coins cannot be spent.
-                const bool spendable = (mine & ISMINE_SPENDABLE) != ISMINE_NO && !wallet.IsPQActive();
+                // BTCOIL-PQ-001: MWEB is paused from PQHeight. MWEB coins can only be pegged out to P2MR during the
+                // exit window, by exitmweb (which sets m_pq_mweb_exit); after the switch-off they are frozen.
+                const bool mweb_allowed = !wallet.IsPQActive() || (coinControl && coinControl->m_pq_mweb_exit && wallet.IsPQMWEBExitWindow());
+                const bool spendable = (mine & ISMINE_SPENDABLE) != ISMINE_NO && mweb_allowed;
                 const bool solvable = spendable || (mine & ISMINE_WATCH_ONLY) != ISMINE_NO;
                 if (!spendable && only_spendable) {
                     continue;
@@ -927,7 +929,7 @@ util::Result<CreatedTransactionResult> CreateTransaction(
     // custom change address, or one inherited by a fee bump) must obey the same rules.
     const auto check_outputs = [&wallet](const CreatedTransactionResult& r) EXCLUSIVE_LOCKS_REQUIRED(!wallet.cs_wallet) {
         LOCK(wallet.cs_wallet);
-        return wallet.CheckPQOutputRules(r.tx.vout, !r.tx.mweb_tx.IsNull());
+        return wallet.CheckPQOutputRules(r.tx);
     };
     if (const auto error = check_outputs(*res)) return util::Error{*error};
     const auto& txr_ungrouped = *res;

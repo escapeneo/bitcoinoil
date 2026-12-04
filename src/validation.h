@@ -348,9 +348,11 @@ public:
 /** BTCOIL-PQ-001: output and MWEB rules for a transaction in a block at the given height (for the
  *  mempool: the next block). Returns false and sets reason on violation. */
 bool CheckPQTransactionRules(const CTransaction& tx, int height, const Consensus::Params& params, std::string& reason);
-/** BTCOIL-PQ-001: block-level post-quantum rules (transaction rules for every transaction, and an empty
- *  MWEB extension block while MWEB is paused). */
-bool CheckPQBlockRules(const CBlock& block, int height, const Consensus::Params& params, BlockValidationState& state);
+/** BTCOIL-PQ-001: block-level post-quantum rules (transaction rules for every transaction, and the MWEB
+ *  exit window: from PQHeight the extension block may only peg out to P2MR; from PQECOffHeight it is empty).
+ *  body_authenticated: the MWEB inputs and outputs were already checked against the MWEB header (ConnectBlock);
+ *  if false, a violation in them is reported as BLOCK_MUTATED. */
+bool CheckPQBlockRules(const CBlock& block, int height, const Consensus::Params& params, BlockValidationState& state, bool body_authenticated = false);
 
 /** Functions for validating blocks and updating the block tree */
 
