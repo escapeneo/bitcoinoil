@@ -9,6 +9,7 @@
 - getblocktemplate reports the stage heights and whether the coinbase must be P2MR (from Phase A).
 - getauxblock pays the type of address the block being built needs. A locked wallet that could not pay new
   post-quantum addresses is warned before PQHeight, and told what to do when it fails at PQHeight.
+- createauxblock and getauxblock blocks include witness (P2MR) spends: after the switch-off nothing else confirms.
 
 Stages on this regtest chain: PQHeight 120, Phase A 125, EC switch-off 140.
 """
@@ -54,6 +55,7 @@ class PQMiningTest(BitcoinOilTestFramework):
         self.test_createauxblock()
         self.test_getblocktemplate()
         self.test_getauxblock()
+        self.test_auxpow_blocks_include_witness_spends()
 
     def test_getblocktemplate(self):
         node = self.nodes[0]
@@ -150,6 +152,24 @@ class PQMiningTest(BitcoinOilTestFramework):
         self.log.info("Back to the longer chain")
         node.reconsiderblock(old_111)
         assert_equal(node.getblockcount(), tip)
+
+    def test_auxpow_blocks_include_witness_spends(self):
+        self.log.info("Merge-mined blocks include P2MR spends (after the switch-off nothing else can confirm)")
+        node = self.nodes[0]
+        w = node.get_wallet_rpc(self.default_wallet_name)
+        pq = w.getnewaddress()
+        w.sendtoaddress(pq, 10)
+        self.mine_to(EC_OFF, pq)  # the next block is past the switch-off
+        spend = w.sendtoaddress(self.p2mr, 1)
+        assert_equal(node.getrawmempool(), [spend])
+        work = node.createauxblock(self.p2mr)
+        proof = solve_aux(work["hash"], int.from_bytes(bytes.fromhex(work["_target"]), "little"))
+        assert_equal(node.submitauxblock(work["hash"], proof), True)
+        assert_equal(w.gettransaction(spend)["confirmations"], 1)
+        spend = w.sendtoaddress(self.p2mr, 1)
+        assert_equal(self.mine_getauxblock(node.get_wallet_rpc("pool")), "witness_v2_p2mr")
+        assert_equal(w.gettransaction(spend)["confirmations"], 1)
+        assert_equal(node.getrawmempool(), [])
 
 
 if __name__ == '__main__':
