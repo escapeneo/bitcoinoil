@@ -636,6 +636,7 @@ static RPCHelpMan getblocktemplate()
                 {RPCResult::Type::STR_HEX, "signet_challenge", /*optional=*/true, "Only on signet"},
                 {RPCResult::Type::STR_HEX, "default_witness_commitment", /*optional=*/true, "a valid witness commitment for the unmodified block template"},
                 {RPCResult::Type::STR_HEX, "mweb", /*optional=*/true, "the MWEB block serialized as hex"},
+                {RPCResult::Type::BOOL, "pq_p2mr_active", /*optional=*/true, "Only if the post-quantum upgrade is scheduled: true if this block is at or past pq_height, so that P2MR (witness v2) spends are validated and may be included"},
                 {RPCResult::Type::BOOL, "pq_coinbase_must_be_p2mr", /*optional=*/true, "Only if the post-quantum upgrade is scheduled: true if every output of this block, the coinbase included, must be post-quantum (P2MR), from Phase A"},
                 {RPCResult::Type::NUM, "pq_height", /*optional=*/true, "Only if the post-quantum upgrade is scheduled: first block where P2MR is validated and MWEB is paused"},
                 {RPCResult::Type::NUM, "pq_phase_a_height", /*optional=*/true, "Only if the post-quantum upgrade is scheduled: first block where every new output must be P2MR"},
@@ -972,6 +973,7 @@ static RPCHelpMan getblocktemplate()
 
     // BTCOIL-PQ-001: tell pool software that builds its own coinbase what the stage of this block requires.
     if (consensusParams.PQHeight != std::numeric_limits<int>::max()) {
+        result.pushKV("pq_p2mr_active", consensusParams.IsPQActive(pindexPrev->nHeight + 1));
         result.pushKV("pq_coinbase_must_be_p2mr", consensusParams.IsPQPhaseA(pindexPrev->nHeight + 1));
         result.pushKV("pq_height", consensusParams.PQHeight);
         result.pushKV("pq_phase_a_height", consensusParams.PQPhaseAHeight);

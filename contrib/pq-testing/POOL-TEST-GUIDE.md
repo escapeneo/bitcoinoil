@@ -83,6 +83,7 @@ pqcli -rpcwallet=pool validateaddress "$PQ"
 pqcli createauxblock "$PQ"     # the merge-mining call
 pqcli getblocktemplate '{"rules":["segwit","mweb"]}' | head -40
 ```
+Once the upgrade is scheduled the template carries `pq_p2mr_active` (true from block `pq_height`: P2MR spends are validated and may be in the block), `pq_coinbase_must_be_p2mr` (true from Phase A), and the three heights `pq_height`, `pq_phase_a_height`, `pq_ec_off_height`. Pool software that builds its own coinbase or filters transactions should read these instead of hard-coding heights.
 👉 **Optional, on a test YIIMP instance only:** add BTCO as a coin pointing at this node (RPC port 28590, `-rpcallowip` as needed), set its master wallet to `$PQ`, and check that it starts, accepts the address and builds aux work. Log in a test miner with a `btco1z…` address too.
 
 Both merge-mining calls are covered:

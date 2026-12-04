@@ -64,6 +64,7 @@ class PQMiningTest(BitcoinOilTestFramework):
         tmpl = node.getblocktemplate({"rules": ["mweb", "segwit"]})
         assert_equal(tmpl["height"], PHASE_A)
         assert_equal(tmpl["pq_coinbase_must_be_p2mr"], True)
+        assert_equal(tmpl["pq_p2mr_active"], True)
         assert_equal((tmpl["pq_height"], tmpl["pq_phase_a_height"], tmpl["pq_ec_off_height"]), (PQ_HEIGHT, PHASE_A, EC_OFF))
         block = node.getbestblockhash()
         node.invalidateblock(block)
@@ -79,11 +80,15 @@ class PQMiningTest(BitcoinOilTestFramework):
         self.mine_to(PQ_HEIGHT - 2, self.legacy)  # the template is for block PQ_HEIGHT - 1
         assert_raises_rpc_error(-5, "below the post-quantum activation height", node.createauxblock, self.p2mr)
         assert_equal(node.createauxblock(self.legacy)["height"], PQ_HEIGHT - 1)
+        tmpl = node.getblocktemplate({"rules": ["mweb", "segwit"]})
+        assert_equal((tmpl["height"], tmpl["pq_p2mr_active"]), (PQ_HEIGHT - 1, False))
 
         self.log.info("createauxblock from PQHeight up to Phase A: both accepted")
         self.mine_to(PQ_HEIGHT - 1, self.legacy)
         assert_equal(node.createauxblock(self.p2mr)["height"], PQ_HEIGHT)
         assert_equal(node.createauxblock(self.legacy)["height"], PQ_HEIGHT)
+        tmpl = node.getblocktemplate({"rules": ["mweb", "segwit"]})
+        assert_equal((tmpl["height"], tmpl["pq_p2mr_active"]), (PQ_HEIGHT, True))
         self.mine_to(PHASE_A - 2, self.legacy)
         assert_equal(node.createauxblock(self.legacy)["height"], PHASE_A - 1)
 
