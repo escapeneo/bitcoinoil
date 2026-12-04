@@ -128,17 +128,28 @@ std::optional<std::string> PQScriptPubKeyMan::ValidateLoadedState() const
 bool PQScriptPubKeyMan::SetupGeneration(bool)
 {
     LOCK(cs_pq);
+    CKeyingMaterial secret(SECRET_SIZE);
+    GetStrongRandBytes(secret);
+    return SetupFromSecret(secret, 0, 0);
+}
+
+bool PQScriptPubKeyMan::SetupFromSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change)
+{
     // Never generate over existing records: a secret that exists, even with other records missing or
     // damaged, may still be needed to recover funds.
     if (HasAnyState()) return false;
+    if (secret.size() != SECRET_SIZE) return false;
     if (m_storage.IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) return false;
     if (m_storage.HasEncryptionKeys() && m_storage.IsLocked()) return false;
+    const uint32_t next[2]{next_receive, next_change};
+    for (uint32_t n : next) {
+        if (uint64_t{n} + m_lookahead > std::numeric_limits<uint32_t>::max()) return false;
+    }
 
-    CKeyingMaterial secret(SECRET_SIZE);
-    GetStrongRandBytes(secret);
+    // Every index below the next one (handed out) and the lookahead after it.
     std::vector<KeyId> ids;
     for (uint32_t account : {ACCOUNT_RECEIVE, ACCOUNT_CHANGE}) {
-        for (uint32_t index = 0; index < m_lookahead; ++index) ids.emplace_back(account, index);
+        for (uint32_t index = 0; index < next[account] + m_lookahead; ++index) ids.emplace_back(account, index);
     }
     std::vector<slhdsa::PublicKey> pubkeys;
     if (!DerivePubKeys(secret, ids, pubkeys)) return false;
@@ -157,7 +168,7 @@ bool PQScriptPubKeyMan::SetupGeneration(bool)
     for (const auto& [id, pk] : keys) {
         ok = ok && batch.WritePQKey(id.first, id.second, std::vector<unsigned char>(pk.begin(), pk.end()));
     }
-    ok = ok && batch.WritePQNextIndex(ACCOUNT_RECEIVE, 0) && batch.WritePQNextIndex(ACCOUNT_CHANGE, 0);
+    ok = ok && batch.WritePQNextIndex(ACCOUNT_RECEIVE, next[ACCOUNT_RECEIVE]) && batch.WritePQNextIndex(ACCOUNT_CHANGE, next[ACCOUNT_CHANGE]);
     if (!ok) {
         batch.TxnAbort();
         return false;
@@ -173,8 +184,64 @@ bool PQScriptPubKeyMan::SetupGeneration(bool)
         m_decryption_checked = true;
     }
     for (const auto& [id, pk] : keys) AddKey(id.first, id.second, pk);
+    m_next[ACCOUNT_RECEIVE] = next[ACCOUNT_RECEIVE];
+    m_next[ACCOUNT_CHANGE] = next[ACCOUNT_CHANGE];
     m_unissued_keys_verified = true;
     return true;
+}
+
+bool PQScriptPubKeyMan::ExportSecret(CKeyingMaterial& secret, slhdsa::PublicKey& check_pubkey, uint32_t& next_receive, uint32_t& next_change) const
+{
+    LOCK(cs_pq);
+    if (!IsSetUp() || !GetSecret(secret)) return false;
+    check_pubkey = m_check_pubkey;
+    next_receive = m_next[ACCOUNT_RECEIVE];
+    next_change = m_next[ACCOUNT_CHANGE];
+    return true;
+}
+
+std::optional<bilingual_str> PQScriptPubKeyMan::ImportSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change)
+{
+    LOCK(cs_pq);
+    if (secret.size() != SECRET_SIZE) return _("The post-quantum secret must be 32 bytes (64 hex characters).");
+    if (m_storage.HasEncryptionKeys() && m_storage.IsLocked()) return _("Error: Please enter the wallet passphrase with walletpassphrase first.");
+    if (!HasAnyState()) {
+        if (!SetupFromSecret(secret, next_receive, next_change)) return _("Error: could not store the post-quantum secret.");
+        return std::nullopt;
+    }
+    if (!IsSetUp()) {
+        return _("Error: the post-quantum key records of this wallet are incomplete. They are not replaced automatically, because the existing secret may be needed to recover funds.");
+    }
+    // A wallet that already has post-quantum keys accepts only its own secret.
+    slhdsa::SecretKey sk;
+    slhdsa::PublicKey pk;
+    if (!p2mr::DeriveKey(secret, ACCOUNT_RECEIVE, 0, sk, pk)) return _("Error: could not derive the post-quantum keys.");
+    memory_cleanse(sk.data(), sk.size());
+    if (pk != m_check_pubkey) {
+        return _("This wallet already holds a different post-quantum secret. Import it into a new wallet (createwallet), not into this one.");
+    }
+    // Same secret: move the next indexes forward if the export knew later ones, deriving the keys up to them.
+    const uint32_t next[2]{next_receive, next_change};
+    WalletBatch batch(m_storage.GetDatabase());
+    for (uint32_t account : {ACCOUNT_RECEIVE, ACCOUNT_CHANGE}) {
+        if (next[account] <= m_next[account]) continue;
+        std::vector<KeyId> missing;
+        for (uint32_t index = m_next[account]; index < next[account]; ++index) {
+            if (!m_keys.count({account, index})) missing.emplace_back(account, index);
+        }
+        std::vector<slhdsa::PublicKey> pubkeys;
+        if (!DerivePubKeys(secret, missing, pubkeys)) return _("Error: could not derive the post-quantum keys.");
+        for (size_t i = 0; i < missing.size(); ++i) {
+            if (!batch.WritePQKey(missing[i].first, missing[i].second, std::vector<unsigned char>(pubkeys[i].begin(), pubkeys[i].end()))) {
+                return _("Error: could not write to the wallet database");
+            }
+            AddKey(missing[i].first, missing[i].second, pubkeys[i]);
+        }
+        if (!batch.WritePQNextIndex(account, next[account])) return _("Error: could not write to the wallet database");
+        m_next[account] = next[account];
+    }
+    TopUp();
+    return std::nullopt;
 }
 
 bool PQScriptPubKeyMan::VerifyUnissuedKeys(const CKeyingMaterial& secret, WalletBatch& batch)

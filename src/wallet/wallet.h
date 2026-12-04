@@ -870,6 +870,8 @@ public:
     //! Returns the manager, generating the post-quantum secret if the wallet has none.
     //! Fails for wallets without private keys and while the wallet is locked.
     util::Result<PQScriptPubKeyMan*> GetOrCreatePQScriptPubKeyMan();
+    //! Import a post-quantum secret (importpqsecret). Returns an error, or nullopt on success. The caller rescans.
+    std::optional<bilingual_str> ImportPQSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change);
     //! True if the next block is at or after PQHeight: new receive and change addresses must be P2MR.
     bool IsPQActive() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! True if the next block is at or after PQPhaseAHeight: every new output must be P2MR.

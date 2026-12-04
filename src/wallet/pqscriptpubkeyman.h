@@ -45,6 +45,13 @@ public:
     //! if ANY post-quantum record already exists: an existing secret is never replaced, even with force.
     bool SetupGeneration(bool force = false) override;
     bool IsSetUp() const;
+    //! The secret (wallet must be unlocked), the check key and the next index of each account.
+    bool ExportSecret(CKeyingMaterial& secret, slhdsa::PublicKey& check_pubkey, uint32_t& next_receive, uint32_t& next_change) const;
+    //! Import a secret exported by ExportSecret. Into a manager without post-quantum records: set it up with that
+    //! secret, deriving every key below the next indexes and the lookahead after them. Into a manager that has
+    //! records: only the same secret (by check key) is accepted; the next indexes move forward if larger.
+    //! Returns an error, or nullopt on success. The caller rescans.
+    std::optional<bilingual_str> ImportSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change);
     //! True if any post-quantum record was loaded or created (complete or not).
     bool HasAnyState() const;
     //! Check the loaded records for consistency. Returns an error description, or nullopt if they are
@@ -117,6 +124,7 @@ private:
     //! itself does not match the check key.
     bool VerifyUnissuedKeys(const CKeyingMaterial& secret, WalletBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
     util::Result<CTxDestination> NextDestination(uint32_t account, uint32_t* index_out = nullptr) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
+    bool SetupFromSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
 };
 
 } // namespace wallet

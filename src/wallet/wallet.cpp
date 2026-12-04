@@ -3315,6 +3315,24 @@ util::Result<PQScriptPubKeyMan*> CWallet::GetOrCreatePQScriptPubKeyMan()
     return pq;
 }
 
+std::optional<bilingual_str> CWallet::ImportPQSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change)
+{
+    LOCK(cs_wallet);
+    if (IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+        return _("Error: this wallet has private keys disabled and cannot hold post-quantum keys.");
+    }
+    if (IsLocked()) return _("Error: Please enter the wallet passphrase with walletpassphrase first.");
+    PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
+    if (!pq || !pq->HasAnyState()) {
+        // As in GetOrCreatePQScriptPubKeyMan: the downgrade guard goes to disk before the records.
+        SetWalletFlag(WALLET_FLAG_PQ_KEYS);
+        pq = &LoadPQScriptPubKeyMan();
+    }
+    auto error = pq->ImportSecret(secret, next_receive, next_change);
+    if (!error) WalletLogPrintf("Imported a post-quantum (P2MR) secret.\n");
+    return error;
+}
+
 bool CWallet::IsPQActive() const
 {
     AssertLockHeld(cs_wallet);

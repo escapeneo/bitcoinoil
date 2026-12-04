@@ -44,6 +44,9 @@ bool HaveKey(const SigningProvider& wallet, const CKey& key)
     return wallet.HaveKey(key.GetPubKey().GetID()) || wallet.HaveKey(key2.GetPubKey().GetID());
 }
 
+// BTCOIL-PQ-001 (backup.cpp)
+const std::string& PQBackupWarning();
+
 static RPCHelpMan getwalletinfo()
 {
     return RPCHelpMan{"getwalletinfo",
@@ -75,6 +78,7 @@ static RPCHelpMan getwalletinfo()
                         }, /*skip_type_check=*/true},
                         {RPCResult::Type::BOOL, "descriptors", "whether this wallet uses descriptors for scriptPubKey management"},
                         {RPCResult::Type::BOOL, "pq_keys", "whether this wallet holds post-quantum (P2MR) keys. These are NOT recoverable from the wallet's seed words: the wallet file must be backed up again after they are created"},
+                        {RPCResult::Type::STR, "pq_backup_warning", /*optional=*/true, "(only present with pq_keys) how to back up the post-quantum keys: they are not in the seed words or in listdescriptors"},
                         {RPCResult::Type::NUM, "pq_keypoolsize", /*optional=*/true, "(only present with pq_keys) how many post-quantum keys are derived ahead, for receiving and change together (see -pqkeypool and keypoolrefill)"},
                         {RPCResult::Type::BOOL, "external_signer", "whether this wallet is configured to use an external signer such as a hardware wallet"},
                     }},
@@ -138,6 +142,7 @@ static RPCHelpMan getwalletinfo()
     }
     obj.pushKV("descriptors", pwallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS));
     obj.pushKV("pq_keys", pwallet->IsWalletFlagSet(WALLET_FLAG_PQ_KEYS));
+    if (pwallet->IsWalletFlagSet(WALLET_FLAG_PQ_KEYS)) obj.pushKV("pq_backup_warning", PQBackupWarning());
     if (const PQScriptPubKeyMan* pq = pwallet->GetPQScriptPubKeyMan(); pq && pq->IsSetUp()) {
         obj.pushKV("pq_keypoolsize", (uint64_t)pq->GetKeyPoolSize());
     }
@@ -878,6 +883,8 @@ RPCHelpMan encryptwallet();
 // spend
 RPCHelpMan sendtoaddress();
 RPCHelpMan exitmweb();
+RPCHelpMan exportpqsecret();
+RPCHelpMan importpqsecret();
 RPCHelpMan sendmany();
 RPCHelpMan settxfee();
 RPCHelpMan fundrawtransaction();
@@ -1034,6 +1041,8 @@ Span<const CRPCCommand> GetWalletRPCCommands()
         {"wallet", &dumpwallet},
         {"wallet", &encryptwallet},
         {"wallet", &exitmweb},
+        {"wallet", &exportpqsecret},
+        {"wallet", &importpqsecret},
         {"wallet", &getaddressesbylabel},
         {"wallet", &getaddressinfo},
         {"wallet", &getbalance},
