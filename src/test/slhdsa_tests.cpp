@@ -6,6 +6,7 @@
 
 #include <crypto/sha256.h>
 #include <crypto/slhdsa.h>
+#include <crypto/slhdsa/sha2_api.h>
 #include <primitives/transaction.h>
 #include <script/interpreter.h>
 #include <script/script.h>
@@ -201,6 +202,16 @@ BOOST_AUTO_TEST_CASE(p2mr_pq_leaf_spend)
     BOOST_CHECK_EQUAL(err, SCRIPT_ERR_PQ_SIG);
     // Before activation (flag unset) witness v2 is still an unknown program.
     BOOST_CHECK(verify(tx, PQ_FLAGS & ~SCRIPT_VERIFY_P2MR, err));
+}
+
+// Local patch of the vendored library: an empty message may be passed as NULL (no memcpy from NULL).
+BOOST_AUTO_TEST_CASE(slhdsa_sha2_empty_message)
+{
+    uint8_t h256[32], h512[64];
+    sha2_256(h256, nullptr, 0);
+    sha2_512(h512, nullptr, 0);
+    BOOST_CHECK_EQUAL(HexStr(h256), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    BOOST_CHECK_EQUAL(HexStr(h512), "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

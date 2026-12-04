@@ -104,6 +104,12 @@ extern "C"
 #define XPROOFS
 #endif /* __CPROVER__ */
 
+  /* BitcoinOil local patch: an undefined macro is 0 in #if, so without these the big-endian path below would be
+     chosen on a little-endian machine and every hash would change. Refuse to build instead. */
+#if !defined(__BYTE_ORDER__) || !defined(__ORDER_BIG_ENDIAN__) || !defined(__ORDER_LITTLE_ENDIAN__)
+#error "SLH-DSA: the compiler does not define the byte order of the target"
+#endif
+
   /* revert if not big endian */
 
 #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__

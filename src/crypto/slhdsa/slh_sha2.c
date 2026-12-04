@@ -389,7 +389,8 @@ static void sha2_256_chain(slh_var_t *var, uint8_t *tmp, const uint8_t *x,
   /* these cases exist */
   if (s == 0)
   {
-    memcpy(tmp, x, n);
+    if (tmp != x) /* BitcoinOil local patch: memcpy onto the same buffer is undefined */
+      memcpy(tmp, x, n);
     return;
   }
 

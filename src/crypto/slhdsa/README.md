@@ -9,13 +9,21 @@ FIPS 205 SLH-DSA implementation by the slhdsa-c project (originally by Markku-Ju
 Only the files needed for the SHA-2 parameter sets are included (no SHAKE, no pre-hash variants).
 BitcoinOil uses SLH-DSA-SHA2-128s only, through `crypto/slhdsa.h`.
 
-Local changes (BitcoinOil), both in `slh_dsa.c`:
+Local changes (BitcoinOil), marked "BitcoinOil local patch" in the source:
 
-- the unused `#include "test/my_dbg.h"` line was removed;
-- BTCOIL-PQ-001: `slh_keygen_internal`, `slh_keygen`, `slh_sign_internal` and `slh_sign` wipe their secret key
+- `slh_dsa.c`: the unused `#include "test/my_dbg.h"` line was removed;
+- `slh_dsa.c`, BTCOIL-PQ-001: `slh_keygen_internal`, `slh_keygen`, `slh_sign_internal` and `slh_sign` wipe their secret key
   context (`slh_var_t`, holding SK.seed and SK.prf) before returning, with `slh_btco_cleanse` (a memset through
   a volatile function pointer plus a compiler barrier, as `support/cleanse.cpp`). Marked "BitcoinOil local
   patch" in the source. Intermediate values in the stack frames of the inner functions (WOTS+ chains, FORS
   leaves) are not wiped.
+- `sha2_256.c`, `sha2_512.c`: `sha2_256_update` and `sha2_512_update` return at once for an empty message
+  (`m` may be NULL; `memcpy` from NULL is undefined even for 0 bytes). Output unchanged.
+- `slh_sha2.c`: `sha2_256_chain` with `s == 0` copies `x` to `tmp` only if they are different buffers
+  (`sha2_256_wots_chain` calls it with `tmp == x`; overlapping `memcpy` is undefined). Output unchanged.
+- `plat_local.h`: `#error` if the compiler does not define `__BYTE_ORDER__`, `__ORDER_BIG_ENDIAN__` and
+  `__ORDER_LITTLE_ENDIAN__`. An undefined macro is 0 in `#if`, which would select the big-endian path on a
+  little-endian target and silently change every hash. MSVC does not define them; `build_msvc` is not a supported
+  BitcoinOil build (it compiles neither these C files nor MWEB's `libmw`), Windows releases use MinGW.
 
 Cross-checked against OpenSSL 3.6.5: deterministic signatures are byte-identical (see `src/test/slhdsa_tests.cpp`).

@@ -42,10 +42,9 @@ bool DeriveKey(Span<const unsigned char> secret, uint32_t account, uint32_t inde
     WriteBE32(path, account);
     WriteBE32(path + 4, index);
     std::array<unsigned char, CHMAC_SHA512::OUTPUT_SIZE> seeds;
-    CHMAC_SHA512(reinterpret_cast<const unsigned char*>(DERIVATION_TAG.data()), DERIVATION_TAG.size())
-        .Write(secret.data(), secret.size())
-        .Write(path, sizeof(path))
-        .Finalize(seeds.data());
+    CHMAC_SHA512 hmac(reinterpret_cast<const unsigned char*>(DERIVATION_TAG.data()), DERIVATION_TAG.size());
+    hmac.Write(secret.data(), secret.size()).Write(path, sizeof(path)).Finalize(seeds.data());
+    memory_cleanse(&hmac, sizeof(hmac)); // its SHA-512 states and buffer hold the secret; it has no cleansing destructor
     const Span<const unsigned char> s{seeds};
     const bool ok = slhdsa::KeyGen(s.subspan(0, slhdsa::SEED_SIZE), s.subspan(slhdsa::SEED_SIZE, slhdsa::SEED_SIZE),
                                    s.subspan(2 * slhdsa::SEED_SIZE, slhdsa::SEED_SIZE), sk, pk);
