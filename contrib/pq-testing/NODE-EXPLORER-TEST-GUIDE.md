@@ -130,7 +130,7 @@ Check that the explorer and ElectrumX follow both directions.
 ```bash
 pqcli -rpcwallet=t getwalletinfo | grep pq_keys      # true once a P2MR address exists
 ```
-PQ keys are derived from the wallet's master key (`pq_secret_from_master: true`), so a backup of the descriptors (`listdescriptors true`) restores them: import it into a new blank wallet with `importdescriptors` and the P2MR coins come back after the rescan. If `pq_secret_from_master` is false (wallet without a master key, imported secret, or encrypted after it got PQ keys), `getwalletinfo` shows `pq_backup_warning`: back up the wallet file again, or use `exportpqsecret`.
+PQ keys are derived from the wallet's master key (`pq_secret_from_master: true`), so a backup of the descriptors (`listdescriptors true`) restores them: import it into a new blank wallet with `importdescriptors` and the P2MR coins come back after the rescan. If `pq_secret_from_master` is false (wallet without a master key, imported secret, or encrypted after it got PQ keys), `getwalletinfo` shows `pq_backup_warning`: back up the wallet file again, or use `exportpqsecret`. `exportpqsecret` also returns a `fingerprint`; pass it as the fifth argument of `importpqsecret <secret> <receive_index> <change_index> true <fingerprint>` so that a mistyped secret is refused. If `getwalletinfo` shows `pq_rescan_needed: true`, the wallet found a used P2MR address while it was locked: unlock it and run `rescanblockchain`. A locked wallet whose stored PQ keys no longer match their recorded hash refuses to hand out a P2MR address until it is unlocked once.
 
 ## Clean up
 

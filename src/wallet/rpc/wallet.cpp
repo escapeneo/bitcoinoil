@@ -82,6 +82,7 @@ static RPCHelpMan getwalletinfo()
                         {RPCResult::Type::BOOL, "descriptors", "whether this wallet uses descriptors for scriptPubKey management"},
                         {RPCResult::Type::BOOL, "pq_keys", "whether this wallet holds post-quantum (P2MR) keys"},
                         {RPCResult::Type::BOOL, "pq_secret_from_master", /*optional=*/true, "(only present with pq_keys) whether the post-quantum secret is derived from the wallet's current master key, so that a backup of the descriptors (listdescriptors true) or of the HD seed restores the post-quantum keys"},
+                        {RPCResult::Type::BOOL, "pq_rescan_needed", /*optional=*/true, "(only present when true) a used post-quantum address was found while the wallet was locked and the keys after it could not be derived: unlock the wallet and run rescanblockchain, coins may be missing"},
                         {RPCResult::Type::STR, "pq_backup_warning", /*optional=*/true, "(only present with pq_keys when pq_secret_from_master is false) how to back up the post-quantum keys: the seed and listdescriptors do not restore them"},
                         {RPCResult::Type::NUM, "pq_keypoolsize", /*optional=*/true, "(only present with pq_keys) how many post-quantum keys are derived ahead, for receiving and change together (see -pqkeypool and keypoolrefill)"},
                         {RPCResult::Type::BOOL, "external_signer", "whether this wallet is configured to use an external signer such as a hardware wallet"},
@@ -153,6 +154,7 @@ static RPCHelpMan getwalletinfo()
     }
     if (const PQScriptPubKeyMan* pq = pwallet->GetPQScriptPubKeyMan(); pq && pq->IsSetUp()) {
         obj.pushKV("pq_keypoolsize", (uint64_t)pq->GetKeyPoolSize());
+        if (pq->RescanNeeded()) obj.pushKV("pq_rescan_needed", true);
     }
     obj.pushKV("external_signer", pwallet->IsWalletFlagSet(WALLET_FLAG_EXTERNAL_SIGNER));
     return obj;

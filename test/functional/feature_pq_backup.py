@@ -18,6 +18,7 @@ from decimal import Decimal
 import os
 
 from test_framework.descriptors import descsum_create
+from test_framework.messages import hash256
 from test_framework.test_framework import BitcoinOilTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 from test_framework.wallet_util import get_generate_key
@@ -174,11 +175,18 @@ class PQBackupTest(BitcoinOilTestFramework):
         exported = src.exportpqsecret()
         assert_equal(len(exported["secret"]), 64)
         assert_equal(exported["receive_index"], 46)
+        # The fingerprint is the first 4 bytes of the hash of the check key.
+        assert_equal(exported["fingerprint"], hash256(bytes.fromhex(exported["check_pubkey"]))[:4].hex())
 
         self.log.info("importpqsecret into a new wallet, with the exported indexes: full balance after the rescan")
         node.createwallet("imported")
         imported = node.get_wallet_rpc("imported")
-        imported.importpqsecret(exported["secret"], exported["receive_index"], exported["change_index"])
+        self.log.info("A fingerprint that does not match the secret is refused before anything is written")
+        typo = exported["secret"][:-1] + ("0" if exported["secret"][-1] != "0" else "1")
+        assert_raises_rpc_error(-8, "not %s" % exported["fingerprint"], imported.importpqsecret, typo, 0, 0, True, exported["fingerprint"])
+        assert_raises_rpc_error(-8, "8 hex characters", imported.importpqsecret, exported["secret"], 0, 0, True, "abc")
+        assert_equal(imported.getwalletinfo()["pq_keys"], False)
+        imported.importpqsecret(exported["secret"], exported["receive_index"], exported["change_index"], True, exported["fingerprint"].upper())
         assert_equal(imported.getbalance(), 3)
         info = imported.getwalletinfo()
         assert_equal(info["pq_keys"], True)

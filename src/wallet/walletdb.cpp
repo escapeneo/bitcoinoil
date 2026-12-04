@@ -52,6 +52,7 @@ const std::string MWEB_SENDER_KEY_INDEX{"mweb_sender_key_index"};
 const std::string PQ_CHECK{"pqcheck"};
 const std::string PQ_CSECRET{"pqcsecret"};
 const std::string PQ_KEY{"pqkey"};
+const std::string PQ_KEYSHASH{"pqkeyshash"};
 const std::string PQ_NEXT{"pqnext"};
 const std::string PQ_ORIGIN{"pqorigin"};
 const std::string PQ_SECRET{"pqsecret"};
@@ -306,6 +307,11 @@ bool WalletBatch::WritePQCheckPubKey(const std::vector<unsigned char>& pubkey)
 bool WalletBatch::WritePQKey(uint32_t account, uint32_t index, const std::vector<unsigned char>& pubkey)
 {
     return WriteIC(std::make_pair(DBKeys::PQ_KEY, std::make_pair(account, index)), pubkey);
+}
+
+bool WalletBatch::WritePQKeysHash(const uint256& hash)
+{
+    return WriteIC(DBKeys::PQ_KEYSHASH, hash);
 }
 
 bool WalletBatch::WritePQOrigin(uint8_t origin, const CKeyID& master_id)
@@ -1019,6 +1025,10 @@ ReadKeyValue(CWallet* pwallet, DataStream& ssKey, CDataStream& ssValue,
                 strErr = "Error reading wallet database: invalid post-quantum index record";
                 return false;
             }
+        } else if (strType == DBKeys::PQ_KEYSHASH) {
+            uint256 hash;
+            ssValue >> hash;
+            pwallet->LoadPQScriptPubKeyMan().LoadKeysHash(hash);
         } else if (strType == DBKeys::PQ_ORIGIN) {
             std::pair<uint8_t, CKeyID> origin;
             ssValue >> origin;

@@ -137,6 +137,7 @@ RPCHelpMan exportpqsecret()
             {RPCResult::Type::STR_HEX, "check_pubkey", "The SLH-DSA public key of the first receiving key, which identifies the secret"},
             {RPCResult::Type::NUM, "receive_index", "The next receiving address index"},
             {RPCResult::Type::NUM, "change_index", "The next change address index"},
+            {RPCResult::Type::STR_HEX, "fingerprint", "First 4 bytes of the hash of check_pubkey. Give it to importpqsecret so that a mistyped or wrong secret is refused"},
         }},
         RPCExamples{HelpExampleCli("exportpqsecret", "") + HelpExampleRpc("exportpqsecret", "")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
@@ -153,13 +154,14 @@ RPCHelpMan exportpqsecret()
     slhdsa::PublicKey check;
     uint32_t next_receive{0}, next_change{0};
     if (!pq->ExportSecret(secret, check, next_receive, next_change)) {
-        throw JSONRPCError(RPC_WALLET_ERROR, "Could not read the post-quantum secret");
+        throw JSONRPCError(RPC_WALLET_ERROR, "Could not read the post-quantum secret, or it does not match its check key (the wallet file may be corrupt: see the log)");
     }
     UniValue obj(UniValue::VOBJ);
     obj.pushKV("secret", HexStr(secret));
     obj.pushKV("check_pubkey", HexStr(check));
     obj.pushKV("receive_index", (uint64_t)next_receive);
     obj.pushKV("change_index", (uint64_t)next_change);
+    obj.pushKV("fingerprint", PQScriptPubKeyMan::FingerprintOfCheckKey(check));
     return obj;
 },
     };
@@ -177,9 +179,10 @@ RPCHelpMan importpqsecret()
             {"receive_index", RPCArg::Type::NUM, RPCArg::Default{0}, "The next receiving address index, from exportpqsecret"},
             {"change_index", RPCArg::Type::NUM, RPCArg::Default{0}, "The next change address index, from exportpqsecret"},
             {"rescan", RPCArg::Type::BOOL, RPCArg::Default{true}, "Rescan the blockchain for coins of the imported keys"},
+            {"fingerprint", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "The fingerprint from exportpqsecret (8 hex characters). If given, a secret with another fingerprint is refused"},
         },
         RPCResult{RPCResult::Type::NONE, "", ""},
-        RPCExamples{HelpExampleCli("importpqsecret", "\"<secret>\" 12 5") + HelpExampleRpc("importpqsecret", "\"<secret>\", 12, 5")},
+        RPCExamples{HelpExampleCli("importpqsecret", "\"<secret>\" 12 5") + HelpExampleCli("importpqsecret", "\"<secret>\" 12 5 true \"<fingerprint>\"") + HelpExampleRpc("importpqsecret", "\"<secret>\", 12, 5")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
 {
     std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
@@ -200,6 +203,15 @@ RPCHelpMan importpqsecret()
     std::vector<unsigned char> bytes = ParseHex(request.params[0].get_str());
     CKeyingMaterial secret(bytes.begin(), bytes.end());
     memory_cleanse(bytes.data(), bytes.size());
+    if (!request.params[4].isNull()) {
+        const std::string expected{ToLower(request.params[4].get_str())};
+        if (expected.size() != 8 || !IsHex(expected)) throw JSONRPCError(RPC_INVALID_PARAMETER, "The fingerprint must be 8 hex characters");
+        const auto actual{PQScriptPubKeyMan::Fingerprint(secret)};
+        if (!actual) throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid post-quantum secret");
+        if (*actual != expected) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("This secret has fingerprint %s, not %s: it is mistyped or belongs to another wallet", *actual, expected));
+        }
+    }
 
     WalletRescanReserver reserver(*pwallet);
     {
@@ -215,7 +227,13 @@ RPCHelpMan importpqsecret()
             throw JSONRPCError(RPC_WALLET_ERROR, error->original);
         }
     }
-    if (rescan) RescanWallet(*pwallet, reserver);
+    if (rescan) {
+        RescanWallet(*pwallet, reserver);
+        const PQScriptPubKeyMan* pq = pwallet->GetPQScriptPubKeyMan();
+        if (pq && pq->RescanNeeded()) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "The secret was imported, but the wallet was locked during the rescan and could not derive keys after the used addresses it found: coins may be missing. Unlock the wallet and run rescanblockchain.");
+        }
+    }
     return UniValue::VNULL;
 },
     };
@@ -905,7 +923,7 @@ RPCHelpMan dumpwallet()
         slhdsa::PublicKey pq_check;
         uint32_t next_receive{0}, next_change{0};
         if (pq->ExportSecret(pq_secret, pq_check, next_receive, next_change)) {
-            file << "# post-quantum (P2MR) secret, restore with: importpqsecret " << HexStr(pq_secret) << " " << next_receive << " " << next_change << "\n\n";
+            file << "# post-quantum (P2MR) secret, restore with: importpqsecret " << HexStr(pq_secret) << " " << next_receive << " " << next_change << " true " << PQScriptPubKeyMan::FingerprintOfCheckKey(pq_check) << "\n\n";
         } else {
             file << "# WARNING: this wallet holds post-quantum (P2MR) keys whose secret could not be written here. Use exportpqsecret.\n\n";
         }

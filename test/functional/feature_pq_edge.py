@@ -187,8 +187,70 @@ class PQEdgeTest(BitcoinOilTestFramework):
         assert_equal(node.gettransaction(final)["confirmations"], 1)
 
         self.wallets_without_private_keys(node, pq)
+        self.locked_wallet_rescan_flag(node, pq)
         if self.is_sqlite_compiled() and self.options.descriptors:
             self.damaged_records(node)
+            self.locked_wallet_damaged_key(node)
+
+    def locked_wallet_rescan_flag(self, node, mining):
+        self.log.info("A locked wallet that finds a used address at the end of its keys asks for a rescan")
+        node.createwallet(wallet_name="lockedscan", passphrase="pass")
+        locked = node.get_wallet_rpc("lockedscan")
+        locked.walletpassphrase("pass", 600)
+        locked.getnewaddress()  # creates the post-quantum keys: indexes 0..100 are stored
+        exported = locked.exportpqsecret()
+        locked.walletlock()
+        # A second wallet with the same secret hands out the address that the locked wallet stores last.
+        node.createwallet(wallet_name="lockedscan_twin")
+        twin = node.get_wallet_rpc("lockedscan_twin")
+        twin.importpqsecret(exported["secret"], 0, 0, False, exported["fingerprint"])
+        far = [twin.getnewaddress() for _ in range(exported["receive_index"] + 100)][-1]
+        assert "pq_rescan_needed" not in locked.getwalletinfo()
+        node.get_wallet_rpc(self.default_wallet_name).sendtoaddress(far, 1)
+        self.mine(node, 1, mining)
+        assert_equal(locked.getaddressinfo(far)["ismine"], True)
+        assert_equal(locked.getwalletinfo()["pq_rescan_needed"], True)
+        self.log.info("...and a rescan with the wallet unlocked clears it")
+        locked.walletpassphrase("pass", 600)
+        locked.rescanblockchain()
+        assert "pq_rescan_needed" not in locked.getwalletinfo()
+        node.unloadwallet("lockedscan")
+        node.unloadwallet("lockedscan_twin")
+
+    def locked_wallet_damaged_key(self, node):
+        self.log.info("A locked wallet hands out an address only if its stored keys match their commitment")
+        node.createwallet(wallet_name="pqenc", descriptors=True, passphrase="pass")
+        w = node.get_wallet_rpc("pqenc")
+        w.walletpassphrase("pass", 600)
+        w.getnewaddress()
+        w.walletlock()
+        assert w.getnewaddress().startswith(P2MR_PREFIX)  # locked: the commitment is checked, not the secret
+        node.unloadwallet("pqenc")
+        wallets = os.path.join(node.datadir, self.chain, "wallets")
+        source = os.path.join(wallets, "pqenc", "wallet.dat")
+        for name in ("pqenc_ok", "pqenc_bad"):
+            os.makedirs(os.path.join(wallets, name))
+            shutil.copyfile(source, os.path.join(wallets, name, "wallet.dat"))
+        conn = sqlite3.connect(os.path.join(wallets, "pqenc_bad", "wallet.dat"))
+        key = db_key("pqkey", 0, 5)  # not handed out yet
+        v = bytearray(conn.execute("SELECT value FROM main WHERE key = ?", (key,)).fetchone()[0])
+        v[-1] ^= 0x01
+        assert_equal(conn.execute("UPDATE main SET value = ? WHERE key = ?", (bytes(v), key)).rowcount, 1)
+        conn.commit()
+        conn.close()
+
+        node.loadwallet("pqenc_ok")
+        expected = node.get_wallet_rpc("pqenc_ok").getnewaddress()
+        node.loadwallet("pqenc_bad")
+        bad = node.get_wallet_rpc("pqenc_bad")
+        assert_raises_rpc_error(None, "Unlock the wallet once", bad.getnewaddress)
+        self.log.info("...unlocking repairs the key and records the commitment again")
+        bad.walletpassphrase("pass", 600)
+        assert_equal(bad.getnewaddress(), expected)
+        bad.walletlock()
+        node.unloadwallet("pqenc_bad")
+        node.loadwallet("pqenc_bad")
+        assert_equal(node.get_wallet_rpc("pqenc_bad").getnewaddress(), node.get_wallet_rpc("pqenc_ok").getnewaddress())
 
     def wallets_without_private_keys(self, node, pq):
         self.log.info("A wallet without private keys cannot create post-quantum keys")
@@ -262,6 +324,7 @@ class PQEdgeTest(BitcoinOilTestFramework):
         bad = node.get_wallet_rpc("bad_secret")
         assert bad.getaddressinfo(addresses[0])["ismine"]
         assert_raises_rpc_error(None, "does not match its keys", bad.getnewaddress)
+        assert_raises_rpc_error(-4, "does not match its check key", bad.exportpqsecret)
         node.unloadwallet("bad_secret")
 
         self.log.info("  a damaged key that was not handed out yet is repaired from the secret")

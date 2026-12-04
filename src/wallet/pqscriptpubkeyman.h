@@ -63,8 +63,13 @@ public:
     //! Where the secret came from, and the id of the master public key it was derived from (if any).
     PQSecretOrigin GetOrigin(CKeyID* master_id = nullptr) const;
     bool IsSetUp() const;
-    //! The secret (wallet must be unlocked), the check key and the next index of each account.
+    //! The secret (wallet must be unlocked), the check key and the next index of each account. Fails if the
+    //! secret does not derive the check key: a damaged record must never pass as a backup.
     bool ExportSecret(CKeyingMaterial& secret, slhdsa::PublicKey& check_pubkey, uint32_t& next_receive, uint32_t& next_change) const;
+    //! Short identifier of a secret: the first 4 bytes of the hash of its check key (the key of 0/0), in hex.
+    //! exportpqsecret reports it; importpqsecret refuses a secret that does not have it (a typo, another wallet).
+    static std::optional<std::string> Fingerprint(const CKeyingMaterial& secret);
+    static std::string FingerprintOfCheckKey(const slhdsa::PublicKey& check_pubkey);
     //! Import a secret exported by ExportSecret. Into a manager without post-quantum records: set it up with that
     //! secret, deriving every key below the next indexes and the lookahead after them. Into a manager that has
     //! records: only the same secret (by check key) is accepted; the next indexes move forward if larger.
@@ -88,6 +93,11 @@ public:
     uint32_t GetLookahead() const { return m_lookahead; }
     //! True if keys could not be derived ahead because the wallet was locked (so a rescan may miss coins).
     bool TopUpBlockedByLock() const;
+    //! True if a used address was found (by a block or a rescan) while the wallet was locked and the keys after it
+    //! could not be derived: coins on later addresses may be missing until the wallet is unlocked and rescanned.
+    bool RescanNeeded() const;
+    //! Called when a rescan starts with the wallet unlocked (it can derive keys as it goes).
+    void ClearRescanNeeded();
     std::vector<WalletDestination> MarkUnusedAddresses(const GenericAddress& script) override;
     bool CanGetAddresses(const KeyPurpose purpose) const override;
     bool HavePrivateKeys() const override { return IsSetUp(); }
@@ -121,11 +131,21 @@ public:
     bool LoadKey(uint32_t account, uint32_t index, const std::vector<unsigned char>& pubkey);
     bool LoadNextIndex(uint32_t account, uint32_t next);
     bool LoadOrigin(uint8_t origin, const CKeyID& master_id);
+    void LoadKeysHash(const uint256& hash);
 
 private:
     const uint32_t m_lookahead;
     mutable RecursiveMutex cs_pq;
     bool m_topup_blocked_by_lock GUARDED_BY(cs_pq){false};
+    bool m_rescan_needed GUARDED_BY(cs_pq){false};
+    //! Commitment to the stored public keys (record "pqkeyshash"), written whenever they were derived or checked
+    //! with the secret. A locked wallet, which cannot re-derive them, hands out an address only if the stored
+    //! keys still match it.
+    uint256 m_loaded_keys_hash GUARDED_BY(cs_pq);
+    bool m_have_keys_hash GUARDED_BY(cs_pq){false};
+    bool m_keys_authentic GUARDED_BY(cs_pq){false};
+    uint256 ComputeKeysHash() const EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
+    bool WriteKeysHash(WalletBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
     CKeyingMaterial m_secret GUARDED_BY(cs_pq);                    //!< plaintext secret (unencrypted wallets)
     std::vector<unsigned char> m_crypted_secret GUARDED_BY(cs_pq); //!< encrypted secret (encrypted wallets)
     slhdsa::PublicKey m_check_pubkey GUARDED_BY(cs_pq){};          //!< public key of (0, 0): identifies the secret

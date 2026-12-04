@@ -2531,6 +2531,9 @@ CWallet::ScanResult CWallet::ScanForWalletTransactions(const uint256& start_bloc
                     fast_rescan_filter ? "fast variant using block filters" : "slow variant inspecting all blocks");
 
     fAbortRescan = false;
+    // BTCOIL-PQ-001: an unlocked wallet derives post-quantum keys as the rescan finds used addresses, so this scan
+    // resolves a gap left while the wallet was locked. (A wallet locked again during the scan sets it again.)
+    if (PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan(); pq && !IsLocked()) pq->ClearRescanNeeded();
     ShowProgress(strprintf("%s " + _("Rescanning…").translated, GetDisplayName()), 0); // show rescan progress in GUI as dialog or on splashscreen, if rescan required on startup (e.g. due to corruption)
     uint256 tip_hash = WITH_LOCK(cs_wallet, return GetLastBlockHash());
     uint256 end_hash = tip_hash;
