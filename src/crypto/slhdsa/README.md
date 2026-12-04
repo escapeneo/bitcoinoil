@@ -9,6 +9,13 @@ FIPS 205 SLH-DSA implementation by the slhdsa-c project (originally by Markku-Ju
 Only the files needed for the SHA-2 parameter sets are included (no SHAKE, no pre-hash variants).
 BitcoinOil uses SLH-DSA-SHA2-128s only, through `crypto/slhdsa.h`.
 
-Local change: the unused `#include "test/my_dbg.h"` line was removed from `slh_dsa.c`. No other change.
+Local changes (BitcoinOil), both in `slh_dsa.c`:
+
+- the unused `#include "test/my_dbg.h"` line was removed;
+- BTCOIL-PQ-001: `slh_keygen_internal`, `slh_keygen`, `slh_sign_internal` and `slh_sign` wipe their secret key
+  context (`slh_var_t`, holding SK.seed and SK.prf) before returning, with `slh_btco_cleanse` (a memset through
+  a volatile function pointer plus a compiler barrier, as `support/cleanse.cpp`). Marked "BitcoinOil local
+  patch" in the source. Intermediate values in the stack frames of the inner functions (WOTS+ chains, FORS
+  leaves) are not wiped.
 
 Cross-checked against OpenSSL 3.6.5: deterministic signatures are byte-identical (see `src/test/slhdsa_tests.cpp`).
