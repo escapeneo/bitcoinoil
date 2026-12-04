@@ -22,7 +22,7 @@ RPCHelpMan getnewaddress()
                 "so payments received with the address will be associated with 'label'.\n",
                 {
                     {"label", RPCArg::Type::STR, RPCArg::Default{""}, "The label name for the address to be linked to. It can also be set to the empty string \"\" to represent the default label. The label does not need to exist, it will be created if there is no label by the given name."},
-                    {"address_type", RPCArg::Type::STR, RPCArg::DefaultHint{"set by -addresstype"}, "The address type to use. Options are \"legacy\", \"p2sh-segwit\", \"bech32\", \"bech32m\", and \"mweb\"."},
+                    {"address_type", RPCArg::Type::STR, RPCArg::DefaultHint{"set by -addresstype"}, "The address type to use. Options are \"legacy\", \"p2sh-segwit\", \"bech32\", \"bech32m\", \"mweb\", and \"p2mr\" (post-quantum, only once the next block is at or above the post-quantum activation height)."},
                 },
                 RPCResult{
                     RPCResult::Type::STR, "address", "The new bitcoinoil address"
@@ -51,8 +51,8 @@ RPCHelpMan getnewaddress()
 
     OutputType output_type = pwallet->m_default_address_type;
     if (!request.params[1].isNull() && request.params[1].get_str() == "p2mr") {
-        // BTCOIL-PQ-001: a post-quantum address, available at any height. Coins must not be sent to it
-        // before the upgrade activates (nodes do not relay such payments).
+        // BTCOIL-PQ-001: a post-quantum address, available from the block before PQHeight (the next block
+        // validates P2MR). Earlier it is refused: coins sent to it would not be protected.
         auto op_dest = pwallet->GetNewPQDestination(label);
         if (!op_dest) {
             throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(op_dest).original);

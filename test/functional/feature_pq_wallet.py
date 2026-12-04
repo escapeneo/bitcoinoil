@@ -8,6 +8,7 @@ Stages on this regtest chain: PQHeight 110, Phase A 115, EC switch-off 120.
 """
 from decimal import Decimal
 
+from test_framework.segwit_addr import encode_segwit_address
 from test_framework.test_framework import BitcoinOilTestFramework
 from test_framework.util import assert_equal, assert_greater_than, assert_raises_rpc_error
 
@@ -42,26 +43,32 @@ class PQWalletTest(BitcoinOilTestFramework):
         self.generatetoaddress(node, 105, legacy)
         assert_equal(node.getblockcount(), 105)
 
-        self.log.info("Before activation: a P2MR address can be created, but paying to it is refused")
+        self.log.info("Before activation: the wallet refuses to create a P2MR address, and paying one is refused")
+        assert_raises_rpc_error(-4, f"not available before block {PQ_HEIGHT}", node.getnewaddress, "", "p2mr")
+        assert_equal(node.getwalletinfo()["pq_keys"], False)  # nothing was created
+        # Someone else's P2MR address (the wallet cannot create one yet).
+        foreign_pq = encode_segwit_address("rbtco", 2, bytes(range(32)))
+        assert_raises_rpc_error(-6, "cannot be paid before the post-quantum upgrade activates", node.sendtoaddress, foreign_pq, 1)
+        assert_equal(node.getrawmempool(), [])
+        self.log.info("The same holds for outputs the wallet adds itself: custom change and sendall")
+        raw = node.createrawtransaction([], [{legacy: 1}])
+        assert_raises_rpc_error(-4, "cannot be paid before the post-quantum upgrade activates", node.fundrawtransaction, raw, {"changeAddress": foreign_pq})
+        assert_raises_rpc_error(-4, "cannot be paid before the post-quantum upgrade activates", node.sendall, [foreign_pq])
+
+        assert "classical" not in node.getbalances()["mine"]  # nothing to report before the upgrade
+
+        self.log.info("At PQHeight new addresses and change are P2MR")
+        self.generatetoaddress(node, PQ_HEIGHT - 2 - node.getblockcount(), legacy)
+        assert_raises_rpc_error(-4, f"the next block is {PQ_HEIGHT - 1}", node.getnewaddress, "", "p2mr")
+        self.generatetoaddress(node, 1, legacy)  # the next block is the first post-quantum one
         pq_early = node.getnewaddress("", "p2mr")
         assert pq_early.startswith(P2MR_PREFIX)
         assert node.getaddressinfo(pq_early)["ismine"]
         assert_equal(other.getwalletinfo()["pq_keys"], False)
         assert_equal(node.getwalletinfo()["pq_keys"], True)  # the downgrade guard is set and reported
-        assert_raises_rpc_error(-6, "cannot be paid before the post-quantum upgrade activates", node.sendtoaddress, pq_early, 1)
-        assert_equal(node.getrawmempool(), [])
-        self.log.info("The same holds for outputs the wallet adds itself: custom change and sendall")
-        raw = node.createrawtransaction([], [{legacy: 1}])
-        assert_raises_rpc_error(-4, "cannot be paid before the post-quantum upgrade activates", node.fundrawtransaction, raw, {"changeAddress": pq_early})
-        assert_raises_rpc_error(-4, "cannot be paid before the post-quantum upgrade activates", node.sendall, [pq_early])
         self.log.info("Holding post-quantum keys does not break classical PSBT signing")
         psbt = node.walletcreatefundedpsbt([], [{legacy: 1}])["psbt"]
         assert node.walletprocesspsbt(psbt)["complete"]
-
-        assert "classical" not in node.getbalances()["mine"]  # nothing to report before the upgrade
-
-        self.log.info("At PQHeight new addresses and change are P2MR")
-        self.generatetoaddress(node, PQ_HEIGHT - 1 - node.getblockcount(), legacy)
         self.log.info("The wallet reports what is still to migrate, and how long is left")
         mine = node.getbalances()["mine"]
         assert_equal(mine["classical"], mine["trusted"] + mine["immature"])

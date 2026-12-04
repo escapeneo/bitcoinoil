@@ -3357,6 +3357,16 @@ bool CWallet::IsPQECOff() const
 util::Result<CTxDestination> CWallet::GetNewPQDestination(const std::string label)
 {
     LOCK(cs_wallet);
+    if (!IsPQActive()) {
+        // BTCOIL-PQ-001: before PQHeight a P2MR output is an unknown witness program that anyone can spend,
+        // and nodes do not relay payments to it. Handing out such an address invites losses.
+        const int pq_height{Params().GetConsensus().PQHeight};
+        if (pq_height == std::numeric_limits<int>::max()) {
+            return util::Error{_("Post-quantum (P2MR) addresses are not available: the post-quantum upgrade is not scheduled on this network.")};
+        }
+        return util::Error{strprintf(_("Post-quantum (P2MR) addresses are not available before block %d, where the post-quantum upgrade activates (the next block is %d). Coins sent to one earlier would not be protected. Use a classical address until then."),
+                                     pq_height, m_last_block_processed_height + 1)};
+    }
     auto pq = GetOrCreatePQScriptPubKeyMan();
     if (!pq) return util::Error{util::ErrorString(pq)};
     auto op_dest = (*pq)->GetNewDestination(OutputType::UNKNOWN);
