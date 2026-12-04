@@ -7,6 +7,7 @@
 #include <mweb/mweb_wallet.h>
 #include <script/descriptor.h>
 #include <util/translation.h>
+#include <wallet/pqscriptpubkeyman.h>
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/wallet.h>
 
@@ -315,6 +316,44 @@ TransactionError PSBTFiller::SignScriptInputs(PartiallySignedTransaction& psbtx,
 
         if (n_signed) {
             (*n_signed) += n_signed_this_spkm;
+        }
+    }
+
+    // BTCOIL-PQ-001: post-quantum (P2MR) inputs. Their signature commits to the amount and script of every
+    // canonical input, so nothing can be signed until the PSBT carries the previous output of each one
+    // (utxoupdatepsbt adds those of other wallets). A P2MR input has a single signer, so its final witness
+    // is written directly. Ported from the Shibacoin post-quantum work.
+    if (const PQScriptPubKeyMan* pq = m_opts.sign ? m_wallet.GetPQScriptPubKeyMan() : nullptr) {
+        // The post-quantum leaf only knows SIGHASH_DEFAULT, which signs what SIGHASH_ALL signs.
+        if (m_opts.sighash_type != SIGHASH_DEFAULT && m_opts.sighash_type != SIGHASH_ALL) return TransactionError::OK;
+        CMutableTransaction mtx = psbtx.GetUnsignedTx();
+        // MWEB inputs are not in vin: map each canonical input back to its PSBT input.
+        std::vector<unsigned int> psbt_index;
+        std::vector<CTxOut> spent_outputs;
+        std::vector<unsigned int> to_sign; // indexes into vin
+        bool have_all_utxos = true;
+        for (unsigned int i = 0; i < psbtx.inputs.size(); ++i) {
+            const PSBTInput& input = psbtx.inputs[i];
+            if (input.IsMWEB()) continue;
+            const unsigned int vin_index = psbt_index.size();
+            psbt_index.push_back(i);
+            CTxOut& utxo = spent_outputs.emplace_back();
+            if (!input.GetUTXO(utxo)) {
+                have_all_utxos = false;
+            } else if (!PSBTInputSigned(input) && utxo.scriptPubKey.IsPayToMerkleRoot() && pq->IsMine(utxo.scriptPubKey) != ISMINE_NO) {
+                to_sign.push_back(vin_index);
+            }
+        }
+        if (!to_sign.empty() && have_all_utxos && spent_outputs.size() == mtx.vin.size()) {
+            std::map<int, bilingual_str> input_errors;
+            pq->SignInputs(mtx, spent_outputs, input_errors);
+            for (unsigned int v : to_sign) {
+                if (mtx.vin[v].scriptWitness.IsNull()) continue;
+                PSBTInput& input = psbtx.inputs[psbt_index[v]];
+                input.final_script_witness = mtx.vin[v].scriptWitness;
+                if (input.witness_utxo.IsNull()) input.witness_utxo = spent_outputs[v];
+                if (n_signed) ++(*n_signed);
+            }
         }
     }
 

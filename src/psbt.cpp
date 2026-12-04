@@ -615,10 +615,14 @@ bool PSBTInputSignedAndVerified(const PartiallySignedTransaction& psbt, unsigned
     }
 
     const CMutableTransaction tx = psbt.GetUnsignedTx();
+    // BTCOIL-PQ-001: a P2MR (witness v2) input is checked under the P2MR rules. Without the flag it would
+    // fail as an upgradable witness program, and a signed post-quantum input could never be finalized.
+    unsigned int flags = STANDARD_SCRIPT_VERIFY_FLAGS;
+    if (utxo.scriptPubKey.IsPayToMerkleRoot()) flags |= SCRIPT_VERIFY_P2MR;
     if (txdata) {
-        return VerifyScript(input.final_script_sig, utxo.scriptPubKey, &input.final_script_witness, STANDARD_SCRIPT_VERIFY_FLAGS, MutableTransactionSignatureChecker{&tx, input_index, utxo.nValue, *txdata, MissingDataBehavior::FAIL});
+        return VerifyScript(input.final_script_sig, utxo.scriptPubKey, &input.final_script_witness, flags, MutableTransactionSignatureChecker{&tx, input_index, utxo.nValue, *txdata, MissingDataBehavior::FAIL});
     } else {
-        return VerifyScript(input.final_script_sig, utxo.scriptPubKey, &input.final_script_witness, STANDARD_SCRIPT_VERIFY_FLAGS, MutableTransactionSignatureChecker{&tx, input_index, utxo.nValue, MissingDataBehavior::FAIL});
+        return VerifyScript(input.final_script_sig, utxo.scriptPubKey, &input.final_script_witness, flags, MutableTransactionSignatureChecker{&tx, input_index, utxo.nValue, MissingDataBehavior::FAIL});
     }
 }
 

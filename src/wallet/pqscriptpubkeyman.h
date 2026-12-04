@@ -61,8 +61,9 @@ public:
     unsigned int GetKeyPoolSize() const override;
     std::unique_ptr<SigningProvider> GetSolvingProvider(const GenericAddress& dest_addr) const override;
     bool CanProvide(const GenericAddress& dest_addr, SignatureData& sigdata) override;
-    //! PSBT signing of P2MR inputs is not implemented. Contribute nothing, and do not fail: the wallet asks
-    //! every manager, also for transactions that have no post-quantum input.
+    //! P2MR inputs of a PSBT are signed in PSBTFiller::SignScriptInputs, which sees the previous output of
+    //! every input. Contribute nothing here, and do not fail: the wallet asks every manager, also for
+    //! transactions that have no post-quantum input.
     TransactionError FillPSBT(PartiallySignedTransaction&, const PrecomputedTransactionData&, int = SIGHASH_DEFAULT, bool = true, bool = false, int* n_signed = nullptr, bool = true) const override
     {
         if (n_signed) *n_signed = 0;
