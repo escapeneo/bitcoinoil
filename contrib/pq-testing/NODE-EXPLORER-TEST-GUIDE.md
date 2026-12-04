@@ -12,7 +12,7 @@ New output type **P2MR** (BIP 360, witness version 2). Spends are signed with SL
 |---|---|---|
 | 1. PQHeight | activation block, not set yet | `btco1z…` addresses (P2MR) become usable. MWEB is paused. |
 | 2. Phase A | PQHeight + 2,016 blocks (~8 days) | Every new output, the coinbase included, must be P2MR. |
-| 3. EC-off | PQHeight + 6,720 blocks (~4 weeks) | ECDSA/Schnorr spends become invalid. Coins not migrated are frozen. |
+| 3. EC-off | PQHeight + 21,000 blocks (~3 months) | ECDSA/Schnorr spends become invalid. Coins not migrated are frozen. |
 
 What infrastructure will see:
 - Addresses `btco1z…` (`rbtco1z…` on regtest), **64 characters** long.

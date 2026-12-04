@@ -66,7 +66,7 @@ void ReadRegTestArgs(const ArgsManager& args, CChainParams::RegTestOptions& opti
         }
         *target = n;
     }
-    if (options.pq_height && options.pq_phase_a_delay.value_or(2016) > options.pq_ec_off_delay.value_or(6720)) {
+    if (options.pq_height && options.pq_phase_a_delay.value_or(2016) > options.pq_ec_off_delay.value_or(21000)) {
         throw std::runtime_error("-pqphaseadelay must not be larger than -pqecoffdelay.");
     }
 
