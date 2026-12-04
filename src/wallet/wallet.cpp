@@ -2985,6 +2985,19 @@ bool CWallet::SignTransaction(CMutableTransaction& tx, const std::map<AnyOutputI
     if (!script_complete && SignPQInputs(tx, coins, sighash, input_errors)) {
         script_complete = true;
     }
+    // BTCOIL-PQ-001: the classical signers check their inputs without the post-quantum stage, so after the
+    // switch-off they report a classical input as complete. It can never be spent again: say so, per input.
+    if (IsPQECOff()) {
+        const int ec_off_height{Params().GetConsensus().PQECOffHeight};
+        for (unsigned int i = 0; i < tx.vin.size(); ++i) {
+            const auto it = coins.find(AnyOutputID{tx.vin[i].prevout});
+            if (it == coins.end() || it->second.IsMWEB() || it->second.IsNull()) continue;
+            const CScript& spk = it->second.ToBTC().out.scriptPubKey;
+            if (spk.IsPayToMerkleRoot() || spk.IsMWEBHogAddr(nullptr)) continue;
+            input_errors[i] = strprintf(_("This coin is frozen: classical (ECDSA/Schnorr) outputs cannot be spent from block %d (post-quantum upgrade)"), ec_off_height);
+            script_complete = false;
+        }
+    }
 
     return mweb_complete && script_complete;
 }

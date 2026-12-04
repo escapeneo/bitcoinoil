@@ -179,7 +179,18 @@ class PQWalletTest(BitcoinOilTestFramework):
         u = legacy_utxos[0]
         raw = node.createrawtransaction([{"txid": u["txid"], "vout": u["vout"]}], [{pq1: u["amount"] - Decimal("0.01")}])
         frozen = node.signrawtransactionwithwallet(raw)
+        assert_equal(frozen["complete"], False)  # the signature is there, but the coin cannot be spent
+        assert_equal(len(frozen["errors"]), 1)
+        assert_equal(frozen["errors"][0]["vout"], u["vout"])
+        assert f"This coin is frozen: classical (ECDSA/Schnorr) outputs cannot be spent from block {EC_OFF}" in frozen["errors"][0]["error"]
         assert_raises_rpc_error(-26, "secp256k1 signatures are disabled", node.sendrawtransaction, frozen["hex"])
+        self.log.info("A transaction mixing a P2MR input and a frozen one is incomplete; the error names the frozen input")
+        pq_u = [x for x in node.listunspent() if x["spendable"]][0]
+        raw = node.createrawtransaction([{"txid": pq_u["txid"], "vout": pq_u["vout"]}, {"txid": u["txid"], "vout": u["vout"]}],
+                                        [{pq1: pq_u["amount"] + u["amount"] - Decimal("0.1")}])
+        mixed = node.signrawtransactionwithwallet(raw)
+        assert_equal(mixed["complete"], False)
+        assert_equal([e["txid"] for e in mixed["errors"]], [u["txid"]])
         final = node.sendtoaddress(other.getnewaddress(), 3)  # coin selection uses P2MR coins only
         for vin in node.getrawtransaction(final, True)["vin"]:
             assert self.is_p2mr(node, vin["txid"], vin["vout"])
