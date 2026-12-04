@@ -204,6 +204,11 @@ class PQEdgeTest(BitcoinOilTestFramework):
         node.sendrawtransaction(finalized["hex"])
         self.mine(node, 1, mining)
 
+        self.log.info("After the switch-off getbalance with minconf counts exactly the P2MR coins that deep")
+        for minconf in (1, 5, 9, 12, 15, 20, 40):
+            coins = [u for u in node.listunspent(minconf) if self.is_p2mr(node, u["txid"], u["vout"])]
+            assert_equal(node.getbalance("*", minconf), sum(u["amount"] for u in coins))
+
         self.wallets_without_private_keys(node, pq)
         self.locked_wallet_rescan_flag(node, pq)
         if self.is_sqlite_compiled() and self.options.descriptors:

@@ -490,6 +490,7 @@ RPCHelpMan getbalances()
                     {RPCResult::Type::STR_AMOUNT, "trusted", "trusted balance (outputs created by the wallet or confirmed outputs)"},
                     {RPCResult::Type::STR_AMOUNT, "untrusted_pending", "untrusted pending balance (outputs created by others that are in the mempool)"},
                     {RPCResult::Type::STR_AMOUNT, "immature", "balance from immature coinbase outputs"},
+                    {RPCResult::Type::STR_AMOUNT, "frozen", /*optional=*/true, "(only present once the post-quantum upgrade is active) watched coins in classical addresses after the switch-off. They are in none of the other watch-only balances"},
                 }},
             }
             },
@@ -540,6 +541,7 @@ RPCHelpMan getbalances()
         balances_watchonly.pushKV("trusted", ValueFromAmount(bal.m_watchonly_trusted));
         balances_watchonly.pushKV("untrusted_pending", ValueFromAmount(bal.m_watchonly_untrusted_pending));
         balances_watchonly.pushKV("immature", ValueFromAmount(bal.m_watchonly_immature));
+        if (wallet.IsPQActive()) balances_watchonly.pushKV("frozen", ValueFromAmount(bal.m_watchonly_frozen));
         balances.pushKV("watchonly", balances_watchonly);
     }
     return balances;

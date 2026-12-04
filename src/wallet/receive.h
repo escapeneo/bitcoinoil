@@ -66,6 +66,8 @@ struct Balance {
     //! The same coins once the EC switch-off is in force: they cannot be spent under the current rules and
     //! are in none of the balances above.
     CAmount m_mine_frozen{0};
+    //! The same for watch-only classical coins: not in the watch-only balances above.
+    CAmount m_watchonly_frozen{0};
     //! BTCOIL-PQ-001: MWEB coins during the MWEB exit window (PQHeight up to the switch-off). They can only be
     //! pegged out to a P2MR address with exitmweb, so they are in none of the balances above. After the
     //! switch-off they are counted in m_mine_frozen instead.

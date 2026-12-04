@@ -501,22 +501,40 @@ Balance GetBalance(const CWallet& wallet, const int min_depth, bool avoid_reuse)
                 ret.m_pq_ec_off_height = params.PQECOffHeight;
                 ret.m_pq_blocks_left = ec_off ? 0 : params.PQECOffHeight - (wallet.GetLastBlockHeight() + 1);
             }
-            CAmount classical_trusted{0}, classical_immature{0};
+            // classical_*: every confirmed classical coin (what is reported as classical or frozen).
+            // in_trusted_*: the part that the loop above counted in the trusted balances, which used the
+            // caller's min_depth and avoid_reuse; only that part can be taken out of them.
+            CAmount classical_trusted{0}, classical_immature{0}, in_trusted_mine{0};
+            CAmount watch_trusted{0}, watch_immature{0}, in_trusted_watch{0};
+            const bool skip_used{avoid_reuse && wallet.IsWalletFlagSet(WALLET_FLAG_AVOID_REUSE)};
             for (const auto& [txid, wtx] : wallet.mapWallet) {
-                if (wallet.GetTxDepthInMainChain(wtx) < 1) continue;
+                const int depth{wallet.GetTxDepthInMainChain(wtx)};
+                if (depth < 1) continue;
                 const bool immature = wallet.IsTxImmature(wtx);
+                const bool counted_as_trusted{!immature && depth >= min_depth && CachedTxIsTrusted(wallet, wtx, trusted_parents)};
                 for (unsigned int i = 0; i < wtx.tx->vout.size(); ++i) {
                     const CTxOut& out = wtx.tx->vout[i];
                     if (out.scriptPubKey.IsPayToMerkleRoot()) continue;
                     const AnyOutputID output_id{COutPoint(wtx.GetHash(), i)};
-                    if (!(wallet.IsMine(output_id) & ISMINE_SPENDABLE) || wallet.IsSpent(output_id)) continue;
-                    (immature ? classical_immature : classical_trusted) += out.nValue;
+                    const isminetype mine{wallet.IsMine(output_id)};
+                    if (!(mine & ISMINE_ALL) || wallet.IsSpent(output_id)) continue;
+                    const bool in_trusted{counted_as_trusted && !(skip_used && wallet.IsSpentKey(wtx, output_id))};
+                    if (mine & ISMINE_SPENDABLE) {
+                        (immature ? classical_immature : classical_trusted) += out.nValue;
+                        if (in_trusted) in_trusted_mine += out.nValue;
+                    } else {
+                        (immature ? watch_immature : watch_trusted) += out.nValue;
+                        if (in_trusted) in_trusted_watch += out.nValue;
+                    }
                 }
             }
             if (ec_off) {
                 ret.m_mine_frozen += classical_trusted + classical_immature;
-                ret.m_mine_trusted -= std::min(ret.m_mine_trusted, classical_trusted);
+                ret.m_mine_trusted -= std::min(ret.m_mine_trusted, in_trusted_mine);
                 ret.m_mine_immature -= std::min(ret.m_mine_immature, classical_immature);
+                ret.m_watchonly_frozen += watch_trusted + watch_immature;
+                ret.m_watchonly_trusted -= std::min(ret.m_watchonly_trusted, in_trusted_watch);
+                ret.m_watchonly_immature -= std::min(ret.m_watchonly_immature, watch_immature);
             } else {
                 ret.m_mine_classical = classical_trusted + classical_immature;
                 ret.m_mine_classical_immature = classical_immature;
