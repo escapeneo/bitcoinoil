@@ -135,6 +135,7 @@ BASE_SCRIPTS = [
     'feature_fee_estimation.py',
     'feature_taproot.py',
     'feature_pq_wallet.py --descriptors',
+    'feature_pq_edge.py --descriptors',
     'feature_pq_psbt.py --descriptors',
     'feature_block.py',
     # vv Tests less than 2m vv
