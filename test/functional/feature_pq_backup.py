@@ -50,7 +50,25 @@ class PQBackupTest(BitcoinOilTestFramework):
     def run_test(self):
         node = self.nodes[0]
         miner = node.get_wallet_rpc(self.default_wallet_name)
+        self.log.info("Back up two wallets before they have any post-quantum keys (before activation)")
+        early_backups = {}
+        for name, passphrase in (("early", None), ("early_enc", "pass")):
+            node.createwallet(wallet_name=name, passphrase=passphrase)
+            assert_equal(node.get_wallet_rpc(name).getwalletinfo()["pq_keys"], False)
+            early_backups[name] = os.path.join(self.options.tmpdir, name + ".dat")
+            node.get_wallet_rpc(name).backupwallet(early_backups[name])
         self.generate(node, PQ_HEIGHT + 10)
+        early_secrets = {}
+        for name in early_backups:
+            w = node.get_wallet_rpc(name)
+            if name == "early_enc":
+                w.walletpassphrase("pass", 600)
+            for _ in range(2):
+                address = w.getnewaddress()
+                assert address.startswith(P2MR_PREFIX)
+                self.pay(miner, address, 1)
+            assert_equal(w.getwalletinfo()["pq_secret_from_master"], True)
+            early_secrets[name] = w.exportpqsecret()["secret"]
 
         self.test_lookahead()
         self.test_restore_finds_later_addresses(miner)
@@ -59,6 +77,25 @@ class PQBackupTest(BitcoinOilTestFramework):
         self.test_export_import()
         self.test_restore_from_descriptors(miner)
         self.test_encryption_keeps_secret()
+        self.test_restore_early_backup(early_backups, early_secrets)
+
+    def test_restore_early_backup(self, backups, secrets):
+        self.log.info("A backup taken before the wallet had post-quantum keys restores them, on another node")
+        node1 = self.nodes[1]
+        node1.restorewallet("early_restored", backups["early"])
+        restored = node1.get_wallet_rpc("early_restored")
+        # The keys are derived from the master key before the rescan of the load, which finds the P2MR coins.
+        assert_equal(restored.getbalance(), 2)
+        assert_equal(restored.exportpqsecret()["secret"], secrets["early"])
+        self.log.info("Encrypted: the load cannot derive them; unlock, keypoolrefill and rescanblockchain do")
+        node1.restorewallet("early_enc_restored", backups["early_enc"])
+        restored = node1.get_wallet_rpc("early_enc_restored")
+        assert_equal(restored.getwalletinfo()["pq_keys"], False)
+        restored.walletpassphrase("pass", 600)
+        restored.keypoolrefill()
+        restored.rescanblockchain()
+        assert_equal(restored.getbalance(), 2)
+        assert_equal(restored.exportpqsecret()["secret"], secrets["early_enc"])
 
     def test_lookahead(self):
         self.log.info("Default lookahead is 100 keys per account; -pqkeypool and keypoolrefill change it")

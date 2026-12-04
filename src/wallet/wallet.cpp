@@ -4426,6 +4426,14 @@ bool CWallet::AttachChain(const std::shared_ptr<CWallet>& walletInstance, interf
             }
         }
 
+        // BTCOIL-PQ-001: a wallet restored from a backup taken before it had post-quantum keys derives them from its
+        // master key now, before the rescan, so that the rescan finds its P2MR coins. (Not if it is encrypted, so
+        // locked: then walletpassphrase, keypoolrefill and rescanblockchain.)
+        {
+            LOCK(walletInstance->cs_wallet);
+            walletInstance->MaybeSetupDerivedPQKeys();
+        }
+
         chain.initMessage(_("Rescanning…").translated);
         walletInstance->WalletLogPrintf("Rescanning last %i blocks (from block %i)...\n", *tip_height - rescan_height, rescan_height);
 
