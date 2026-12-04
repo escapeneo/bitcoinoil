@@ -2031,6 +2031,41 @@ void CWallet::blockConnected(const interfaces::BlockInfo& block)
     if (!block.data->mweb_block.IsNull()) {
         SyncMWEBBlock(*block.data, block.hash, block.height, /*update_tx=*/true, /*rescanning_old_block=*/false, /*update_mempool_status=*/true);
     }
+
+    AbandonTransactionsInvalidAfterPQStage();
+}
+
+void CWallet::AbandonTransactionsInvalidAfterPQStage()
+{
+    AssertLockHeld(cs_wallet);
+    if (m_last_block_processed_height < 0) return;
+    const int next_height{m_last_block_processed_height + 1};
+    if (!Params().GetConsensus().IsPQBoundary(next_height)) return;
+    // (The mempool was purged when the block was connected, before this notification: a transaction the
+    // node kept is still in the mempool and is left alone. After a reorganisation back below the boundary
+    // an abandoned transaction stays abandoned; its coins are simply available again.)
+    const bool ec_off{IsPQECOff()};
+    std::vector<uint256> invalid;
+    for (const auto& [hash, wtx] : mapWallet) {
+        if (wtx.IsCoinBase() || wtx.tx->IsHogEx() || wtx.isAbandoned() || wtx.InMempool() || GetTxDepthInMainChain(wtx) != 0) continue;
+        bool bad{CheckPQOutputRules(CMutableTransaction{*wtx.tx}).has_value()};
+        if (!bad && ec_off) {
+            for (const CTxIn& txin : wtx.tx->vin) {
+                const auto prev = mapWallet.find(txin.prevout.hash);
+                if (prev == mapWallet.end() || txin.prevout.n >= prev->second.tx->vout.size()) continue;
+                if (!prev->second.tx->vout[txin.prevout.n].scriptPubKey.IsPayToMerkleRoot()) bad = true;
+            }
+        }
+        if (bad) invalid.push_back(hash);
+    }
+    for (const uint256& hash : invalid) {
+        const auto it = mapWallet.find(hash);
+        // An earlier abandonment in this loop may have covered it (descendants are abandoned too).
+        if (it == mapWallet.end() || it->second.isAbandoned() || it->second.InMempool()) continue;
+        if (AbandonTransaction(hash)) {
+            WalletLogPrintf("Transaction %s can no longer confirm under the post-quantum rules that start at block %d: abandoned, its coins are available again.\n", hash.ToString(), next_height);
+        }
+    }
 }
 
 void CWallet::blockDisconnected(const interfaces::BlockInfo& block)

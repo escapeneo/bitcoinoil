@@ -60,6 +60,9 @@ class PQEdgeTest(BitcoinOilTestFramework):
         assert signed["complete"], signed
         return signed["hex"]
 
+    def abandoned(self, node, txid):
+        return any(d.get("abandoned", False) for d in node.gettransaction(txid)["details"])
+
     def is_p2mr(self, node, txid, vout):
         return node.getrawtransaction(txid, True)["vout"][vout]["scriptPubKey"]["hex"].startswith("5220")
 
@@ -119,6 +122,11 @@ class PQEdgeTest(BitcoinOilTestFramework):
         self.generateblock(node, mining, [], sync_fun=self.no_op)  # 304, empty: the next block is Phase A
         assert_equal(node.getrawmempool(), [to_pq])
         assert_raises_rpc_error(-26, "pq-output-not-p2mr", node.sendrawtransaction, to_legacy_hex)
+        self.log.info("The wallet abandons it, so that its coin is available again")
+        node.syncwithvalidationinterfacequeue()
+        assert self.abandoned(node, to_legacy)
+        assert not self.abandoned(node, to_pq)
+        assert any(u["txid"] == utxos[0]["txid"] and u["vout"] == utxos[0]["vout"] for u in node.listunspent())
         self.log.info("Reorganised below Phase A, the transaction is valid again")
         node.invalidateblock(node.getblockhash(PHASE_A - 1))
         assert_equal(node.sendrawtransaction(to_legacy_hex), to_legacy)
@@ -155,6 +163,10 @@ class PQEdgeTest(BitcoinOilTestFramework):
         # block: left in the mempool it would make every block template invalid.
         assert_equal(node.getrawmempool(), [pq_spend])
         assert_raises_rpc_error(-26, "post-quantum", node.sendrawtransaction, tapleaf_spend_hex)
+        node.syncwithvalidationinterfacequeue()
+        assert self.abandoned(node, migrate)  # a classical spend: its coin is frozen, but no longer marked spent
+        assert not self.abandoned(node, pq_spend)
+        assert any(u["txid"] == utxos[0]["txid"] and u["vout"] == utxos[0]["vout"] for u in node.listunspent())
         self.log.info("Templates are still valid after the switch-off (getblocktemplate, createauxblock)")
         node.getblocktemplate({"rules": ["segwit", "mweb"]})
         node.createauxblock(mining)
