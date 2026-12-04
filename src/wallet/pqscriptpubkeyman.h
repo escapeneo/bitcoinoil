@@ -18,11 +18,20 @@
 
 namespace wallet {
 
+/** Where the post-quantum secret of a wallet came from (record "pqorigin"). */
+enum class PQSecretOrigin : uint8_t {
+    NONE = 0,              //!< fresh entropy, or imported with importpqsecret (wallets of earlier test builds have no record)
+    DESCRIPTOR_MASTER = 1, //!< derived from the master xprv of the wallet's active descriptors
+    HD_SEED = 2,           //!< derived from the HD seed of a legacy wallet
+};
+
 /** BTCOIL-PQ-001: keys and addresses for single-key post-quantum (P2MR + SLH-DSA) outputs.
  *
- *  One 32-byte secret per wallet, generated from fresh entropy (it is NOT derived from the BIP 32 seed,
- *  so a wallet backup made before this manager was created does not contain it). Keys are derived with
- *  p2mr::DeriveKey(secret, account, index): account 0 for receiving, account 1 for change.
+ *  One 32-byte secret per wallet. When the wallet has a master private key (descriptor wallets: the master
+ *  xprv of the active descriptors; legacy wallets: the HD seed), the secret is derived from it with
+ *  DeriveSecretFromMaster, so a backup of the descriptors or of the seed restores it. Otherwise it is fresh
+ *  entropy. Keys are derived with p2mr::DeriveKey(secret, account, index): account 0 for receiving,
+ *  account 1 for change.
  *
  *  The public key of every derived index is stored, so addresses can be recognised and handed out while
  *  the wallet is locked. Deriving new keys and signing need the secret.
@@ -41,9 +50,18 @@ public:
     //! The id under which the (single) manager is registered in the wallet.
     static uint256 ManagerID();
 
-    //! Create the secret and the first keys, in one database transaction. Fails if the wallet is locked or
+    //! Create a random secret and the first keys, in one database transaction. Fails if the wallet is locked or
     //! if ANY post-quantum record already exists: an existing secret is never replaced, even with force.
     bool SetupGeneration(bool force = false) override;
+    //! Like SetupGeneration, with a secret derived from the wallet's master private key material. The origin
+    //! (kind and the id of the master public key) is stored with it.
+    bool SetupDerived(const CKeyingMaterial& secret, PQSecretOrigin origin, const CKeyID& master_id);
+    //! The post-quantum secret for a master private key: HMAC-SHA512 keyed with "BTCO-PQ-SLHDSA-v1" over
+    //! "wallet secret" || origin byte || material, first 32 bytes. `material` is chain code || private key of
+    //! the master xprv (DESCRIPTOR_MASTER) or the 32-byte HD seed key (HD_SEED).
+    static CKeyingMaterial DeriveSecretFromMaster(PQSecretOrigin origin, Span<const unsigned char> material);
+    //! Where the secret came from, and the id of the master public key it was derived from (if any).
+    PQSecretOrigin GetOrigin(CKeyID* master_id = nullptr) const;
     bool IsSetUp() const;
     //! The secret (wallet must be unlocked), the check key and the next index of each account.
     bool ExportSecret(CKeyingMaterial& secret, slhdsa::PublicKey& check_pubkey, uint32_t& next_receive, uint32_t& next_change) const;
@@ -102,6 +120,7 @@ public:
     bool LoadCheckPubKey(const std::vector<unsigned char>& pubkey);
     bool LoadKey(uint32_t account, uint32_t index, const std::vector<unsigned char>& pubkey);
     bool LoadNextIndex(uint32_t account, uint32_t next);
+    bool LoadOrigin(uint8_t origin, const CKeyID& master_id);
 
 private:
     const uint32_t m_lookahead;
@@ -117,6 +136,8 @@ private:
     std::map<std::pair<uint32_t, uint32_t>, slhdsa::PublicKey> m_keys GUARDED_BY(cs_pq);
     std::map<CScript, std::pair<uint32_t, uint32_t>> m_scripts GUARDED_BY(cs_pq);
     uint32_t m_next[2] GUARDED_BY(cs_pq){0, 0};
+    PQSecretOrigin m_origin GUARDED_BY(cs_pq){PQSecretOrigin::NONE};
+    CKeyID m_origin_master_id GUARDED_BY(cs_pq);
 
     uint256 SecretIV() const EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
     bool GetSecret(CKeyingMaterial& secret) const EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
@@ -126,7 +147,8 @@ private:
     //! itself does not match the check key.
     bool VerifyUnissuedKeys(const CKeyingMaterial& secret, WalletBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
     util::Result<CTxDestination> NextDestination(uint32_t account, uint32_t* index_out = nullptr) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
-    bool SetupFromSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
+    bool SetupFromSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change,
+                         PQSecretOrigin origin = PQSecretOrigin::NONE, const CKeyID& master_id = {}) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
 };
 
 } // namespace wallet

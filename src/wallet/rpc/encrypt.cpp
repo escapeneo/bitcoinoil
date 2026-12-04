@@ -268,7 +268,13 @@ RPCHelpMan encryptwallet()
         throw JSONRPCError(RPC_WALLET_ENCRYPTION_FAILED, "Error: Failed to encrypt the wallet.");
     }
 
-    return "wallet encrypted; The keypool has been flushed and a new HD seed was generated (if you are using HD). You need to make a new backup.";
+    std::string result{"wallet encrypted; The keypool has been flushed and a new HD seed was generated (if you are using HD). You need to make a new backup."};
+    // BTCOIL-PQ-001: the post-quantum secret is kept (existing P2MR addresses stay valid), so it is neither
+    // replaced like the seed nor derived from the new one.
+    if (pwallet->IsWalletFlagSet(WALLET_FLAG_PQ_KEYS)) {
+        result += " WARNING: the post-quantum keys were NOT replaced. An unencrypted backup made after they were created can still spend every post-quantum coin of this wallet, also future ones: destroy such backups, or move the coins to a new wallet. They are not derived from the new seed either: back them up with backupwallet or exportpqsecret.";
+    }
+    return result;
 },
     };
 }

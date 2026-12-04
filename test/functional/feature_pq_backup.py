@@ -10,11 +10,17 @@
 - A wallet restored while locked says that it could not derive keys ahead; rescanblockchain after unlocking
   finds the rest.
 - exportpqsecret / importpqsecret, and the warnings of getwalletinfo, listdescriptors and dumpwallet.
+- The secret is derived from the wallet's master key: a descriptor backup (listdescriptors true, then
+  importdescriptors into a blank wallet) restores the P2MR coins, also on index 30. Wallets without a master key,
+  imported secrets and wallets encrypted after they got the keys keep the backup warning.
 """
+from decimal import Decimal
 import os
 
+from test_framework.descriptors import descsum_create
 from test_framework.test_framework import BitcoinOilTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
+from test_framework.wallet_util import get_generate_key
 
 PQ_HEIGHT = 110
 LOOKAHEAD = 20
@@ -50,6 +56,8 @@ class PQBackupTest(BitcoinOilTestFramework):
         self.test_restore_locked(miner)
         self.test_backup_warnings()
         self.test_export_import()
+        self.test_restore_from_descriptors(miner)
+        self.test_encryption_keeps_secret()
 
     def test_lookahead(self):
         self.log.info("Default lookahead is 100 keys per account; -pqkeypool and keypoolrefill change it")
@@ -128,14 +136,31 @@ class PQBackupTest(BitcoinOilTestFramework):
         assert "pq_backup_warning" not in info
         assert "warning" not in plain.listdescriptors()
 
+        self.log.info("A secret derived from the wallet's master key needs no extra backup")
         src = node.get_wallet_rpc("src")
         info = src.getwalletinfo()
         assert_equal(info["pq_keys"], True)
-        assert "exportpqsecret" in info["pq_backup_warning"]
-        assert "exportpqsecret" in src.listdescriptors()["warning"]
-        assert "exportpqsecret" in src.listdescriptors(True)["warning"]
+        assert_equal(info["pq_secret_from_master"], True)
+        assert "pq_backup_warning" not in info
+        assert "warning" not in src.listdescriptors()
+        assert "warning" not in src.listdescriptors(True)
         # dumpwallet only supports legacy wallets; for a descriptor wallet it points to the right command.
-        assert_raises_rpc_error(-4, "exportpqsecret", src.dumpwallet, os.path.join(self.options.tmpdir, "dump.txt"))
+        assert_raises_rpc_error(-4, "listdescriptors true", src.dumpwallet, os.path.join(self.options.tmpdir, "dump.txt"))
+
+        self.log.info("A wallet without a master key gets a random secret, and the warnings")
+        node.createwallet(wallet_name="nomaster", blank=True)
+        nomaster = node.get_wallet_rpc("nomaster")
+        key = get_generate_key().privkey
+        res = nomaster.importdescriptors([{"desc": descsum_create("wpkh(" + key + ")"), "timestamp": "now"}])
+        assert res[0]["success"], res
+        nomaster.keypoolrefill()  # creates the post-quantum keys (no active descriptor: no address to hand out)
+        info = nomaster.getwalletinfo()
+        assert_equal(info["pq_keys"], True)
+        assert_equal(info["pq_secret_from_master"], False)
+        assert "exportpqsecret" in info["pq_backup_warning"]
+        assert "exportpqsecret" in nomaster.listdescriptors()["warning"]
+        assert "exportpqsecret" in nomaster.listdescriptors(True)["warning"]
+        assert_raises_rpc_error(-4, "exportpqsecret", nomaster.dumpwallet, os.path.join(self.options.tmpdir, "dump.txt"))
 
     def test_export_import(self):
         self.log.info("exportpqsecret needs an unlocked wallet with post-quantum keys")
@@ -157,6 +182,9 @@ class PQBackupTest(BitcoinOilTestFramework):
         assert_equal(imported.getbalance(), 3)
         info = imported.getwalletinfo()
         assert_equal(info["pq_keys"], True)
+        # An imported secret is not derived from this wallet's master key: the backup warning applies.
+        assert_equal(info["pq_secret_from_master"], False)
+        assert "exportpqsecret" in info["pq_backup_warning"]
         assert_equal(imported.exportpqsecret(), exported)
 
         self.log.info("Without the indexes, the rescan still finds every coin by deriving ahead")
@@ -183,6 +211,74 @@ class PQBackupTest(BitcoinOilTestFramework):
         assert_equal(src.exportpqsecret()["receive_index"], 50)
         assert_raises_rpc_error(-8, "hex", src.importpqsecret, "zz")
         assert_raises_rpc_error(-4, "32 bytes", node.get_wallet_rpc("plain").importpqsecret, "00" * 31)
+
+    def test_restore_from_descriptors(self, miner):
+        self.log.info("Descriptor backup: P2MR coins come back after importdescriptors into a new wallet")
+        node1 = self.nodes[1]  # default lookahead (100)
+        node1.createwallet("seeded")
+        seeded = node1.get_wallet_rpc("seeded")
+        addresses = [seeded.getnewaddress() for _ in range(31)]
+        assert all(a.startswith(P2MR_PREFIX) for a in addresses)
+        self.pay(miner, addresses[30], 1)  # index 30: found through the lookahead, not through stored indexes
+        self.pay(miner, addresses[2], 2)
+        assert_equal(seeded.getbalance(), 3)
+        assert_equal(seeded.getwalletinfo()["pq_secret_from_master"], True)
+        exported = seeded.exportpqsecret()
+
+        descriptors = seeded.listdescriptors(True)["descriptors"]
+        assert "warning" not in seeded.listdescriptors(True)
+        requests = []
+        for d in descriptors:
+            request = {"desc": d["desc"], "timestamp": d["timestamp"], "active": d["active"]}
+            if "internal" in d:
+                request["internal"] = d["internal"]
+            if "range" in d:
+                request["range"] = d["range"]
+                request["next_index"] = d["next"]
+            requests.append(request)
+        node1.createwallet(wallet_name="from_descriptors", blank=True)
+        restored = node1.get_wallet_rpc("from_descriptors")
+        assert all(r["success"] for r in restored.importdescriptors(requests))
+        assert_equal(restored.getbalance(), 3)
+        info = restored.getwalletinfo()
+        assert_equal(info["pq_keys"], True)
+        assert_equal(info["pq_secret_from_master"], True)
+        assert "pq_backup_warning" not in info
+        # The same secret; the next address continues after the last one found in use.
+        restored_export = restored.exportpqsecret()
+        assert_equal(restored_export["secret"], exported["secret"])
+        assert_equal(restored_export["check_pubkey"], exported["check_pubkey"])
+        assert_equal(restored_export["receive_index"], 31)
+        assert restored.getnewaddress() not in addresses
+        self.log.info("...and the restored wallet spends them")
+        restored.sendtoaddress(miner.getnewaddress(), 2.5)
+        self.generate(self.nodes[0], 1)
+        assert restored.getbalance() < Decimal("0.5")
+
+    def test_encryption_keeps_secret(self):
+        self.log.info("encryptwallet keeps the post-quantum secret and warns: it is no longer derived from the new seed")
+        node = self.nodes[0]
+        node.createwallet("encrypt_later")
+        w = node.get_wallet_rpc("encrypt_later")
+        address = w.getnewaddress()
+        before = w.exportpqsecret()
+        assert_equal(w.getwalletinfo()["pq_secret_from_master"], True)
+        result = w.encryptwallet("pass")
+        assert "post-quantum keys were NOT replaced" in result
+        w.walletpassphrase("pass", 600)
+        assert_equal(w.exportpqsecret(), before)
+        assert w.getaddressinfo(address)["ismine"]
+        info = w.getwalletinfo()
+        assert_equal(info["pq_secret_from_master"], False)
+        assert "exportpqsecret" in info["pq_backup_warning"]
+        assert "exportpqsecret" in w.listdescriptors(True)["warning"]
+
+        self.log.info("A wallet encrypted at creation derives its post-quantum keys from its (only) master key")
+        node.createwallet(wallet_name="encrypted_at_creation", passphrase="pass")
+        w = node.get_wallet_rpc("encrypted_at_creation")
+        w.walletpassphrase("pass", 600)
+        w.getnewaddress()
+        assert_equal(w.getwalletinfo()["pq_secret_from_master"], True)
 
 
 if __name__ == '__main__':

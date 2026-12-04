@@ -4,6 +4,7 @@
 
 #include <wallet/pqscriptpubkeyman.h>
 
+#include <crypto/hmac_sha512.h>
 #include <hash.h>
 #include <logging.h>
 #include <random.h>
@@ -133,7 +134,46 @@ bool PQScriptPubKeyMan::SetupGeneration(bool)
     return SetupFromSecret(secret, 0, 0);
 }
 
-bool PQScriptPubKeyMan::SetupFromSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change)
+bool PQScriptPubKeyMan::SetupDerived(const CKeyingMaterial& secret, PQSecretOrigin origin, const CKeyID& master_id)
+{
+    LOCK(cs_pq);
+    if (origin == PQSecretOrigin::NONE) return false;
+    return SetupFromSecret(secret, 0, 0, origin, master_id);
+}
+
+CKeyingMaterial PQScriptPubKeyMan::DeriveSecretFromMaster(PQSecretOrigin origin, Span<const unsigned char> material)
+{
+    // Same key as p2mr::DeriveKey, different message: that one starts with a 32-byte secret and is 40 bytes
+    // long, this one starts with a fixed label.
+    static constexpr std::string_view TAG{"BTCO-PQ-SLHDSA-v1"};
+    static constexpr std::string_view LABEL{"wallet secret"};
+    const unsigned char kind{static_cast<unsigned char>(origin)};
+    CKeyingMaterial out(CHMAC_SHA512::OUTPUT_SIZE);
+    CHMAC_SHA512 hmac(reinterpret_cast<const unsigned char*>(TAG.data()), TAG.size());
+    hmac.Write(reinterpret_cast<const unsigned char*>(LABEL.data()), LABEL.size()).Write(&kind, 1).Write(material.data(), material.size()).Finalize(out.data());
+    memory_cleanse(&hmac, sizeof(hmac)); // it buffers the material and has no cleansing destructor
+    out.resize(SECRET_SIZE);              // secure allocator: the dropped half is not reachable any more
+    return out;
+}
+
+PQSecretOrigin PQScriptPubKeyMan::GetOrigin(CKeyID* master_id) const
+{
+    LOCK(cs_pq);
+    if (master_id) *master_id = m_origin_master_id;
+    return m_origin;
+}
+
+bool PQScriptPubKeyMan::LoadOrigin(uint8_t origin, const CKeyID& master_id)
+{
+    LOCK(cs_pq);
+    if (origin != static_cast<uint8_t>(PQSecretOrigin::DESCRIPTOR_MASTER) && origin != static_cast<uint8_t>(PQSecretOrigin::HD_SEED)) return false;
+    m_origin = static_cast<PQSecretOrigin>(origin);
+    m_origin_master_id = master_id;
+    return true;
+}
+
+bool PQScriptPubKeyMan::SetupFromSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change,
+                                        PQSecretOrigin origin, const CKeyID& master_id)
 {
     // Never generate over existing records: a secret that exists, even with other records missing or
     // damaged, may still be needed to recover funds.
@@ -169,6 +209,7 @@ bool PQScriptPubKeyMan::SetupFromSecret(const CKeyingMaterial& secret, uint32_t 
         ok = ok && batch.WritePQKey(id.first, id.second, std::vector<unsigned char>(pk.begin(), pk.end()));
     }
     ok = ok && batch.WritePQNextIndex(ACCOUNT_RECEIVE, next[ACCOUNT_RECEIVE]) && batch.WritePQNextIndex(ACCOUNT_CHANGE, next[ACCOUNT_CHANGE]);
+    if (origin != PQSecretOrigin::NONE) ok = ok && batch.WritePQOrigin(static_cast<uint8_t>(origin), master_id);
     if (!ok) {
         batch.TxnAbort();
         return false;
@@ -186,6 +227,8 @@ bool PQScriptPubKeyMan::SetupFromSecret(const CKeyingMaterial& secret, uint32_t 
     for (const auto& [id, pk] : keys) AddKey(id.first, id.second, pk);
     m_next[ACCOUNT_RECEIVE] = next[ACCOUNT_RECEIVE];
     m_next[ACCOUNT_CHANGE] = next[ACCOUNT_CHANGE];
+    m_origin = origin;
+    m_origin_master_id = master_id;
     m_unissued_keys_verified = true;
     return true;
 }

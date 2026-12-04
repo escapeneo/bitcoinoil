@@ -128,6 +128,7 @@ class CCoinControl;
 class CWalletTx;
 class ReserveDestination;
 class PQScriptPubKeyMan;
+enum class PQSecretOrigin : uint8_t;
 
 //! Default for -addresstype
 constexpr OutputType DEFAULT_ADDRESS_TYPE{OutputType::BECH32};
@@ -870,6 +871,24 @@ public:
     //! Returns the manager, generating the post-quantum secret if the wallet has none.
     //! Fails for wallets without private keys and while the wallet is locked.
     util::Result<PQScriptPubKeyMan*> GetOrCreatePQScriptPubKeyMan();
+    //! The master key the post-quantum secret is derived from: for descriptor wallets the root xprv of the
+    //! active receive descriptor (first of bech32, bech32m, p2sh-segwit, legacy that is active), for legacy
+    //! wallets the HD seed. Only a root of depth 0 whose first derivation step is hardened qualifies: no
+    //! public key below it can lead back to it. With `material`, also its private key material (needs an
+    //! unlocked wallet; nullopt otherwise). Without, only the origin and the id of its public key.
+    struct PQMasterKey {
+        PQSecretOrigin origin;
+        CKeyID id;
+        CKeyingMaterial material;
+    };
+    std::optional<PQMasterKey> GetPQMasterKey(bool material) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! True if the wallet has post-quantum keys whose secret is derived from its current master key, so that
+    //! a backup of the descriptors (listdescriptors true) or of the HD seed restores them.
+    bool PQSecretFromCurrentMaster() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! After a master key was imported (importdescriptors, sethdseed): if the wallet has no post-quantum keys yet,
+    //! is unlocked, and the upgrade is near or active, create them from that master key, so that the rescan
+    //! that follows finds the P2MR coins of a restored wallet.
+    void MaybeSetupDerivedPQKeys() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! Import a post-quantum secret (importpqsecret). Returns an error, or nullopt on success. The caller rescans.
     std::optional<bilingual_str> ImportPQSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change);
     //! True if the next block is at or after PQHeight: new receive and change addresses must be P2MR.

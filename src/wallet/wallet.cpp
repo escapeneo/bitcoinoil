@@ -3318,14 +3318,129 @@ util::Result<PQScriptPubKeyMan*> CWallet::GetOrCreatePQScriptPubKeyMan()
     if (IsLocked()) {
         return util::Error{_("Error: unlock the wallet first so that the post-quantum keys can be created.")};
     }
+    // Derived from the master key if the wallet has one that qualifies (see GetPQMasterKey); random otherwise.
+    std::optional<PQMasterKey> master{GetPQMasterKey(/*material=*/true)};
     // The flag goes to disk first: if anything below is interrupted, older software still refuses the wallet.
     SetWalletFlag(WALLET_FLAG_PQ_KEYS);
     pq = &LoadPQScriptPubKeyMan();
+    if (master) {
+        const CKeyingMaterial secret{PQScriptPubKeyMan::DeriveSecretFromMaster(master->origin, master->material)};
+        if (!pq->SetupDerived(secret, master->origin, master->id)) {
+            return util::Error{_("Error: could not create the post-quantum keys.")};
+        }
+        WalletLogPrintf("Created post-quantum (P2MR) keys, derived from the wallet's %s: a backup of it restores them.\n",
+                        master->origin == PQSecretOrigin::HD_SEED ? "HD seed" : "master key (listdescriptors true)");
+        return pq;
+    }
     if (!pq->SetupGeneration()) {
         return util::Error{_("Error: could not create the post-quantum keys.")};
     }
-    WalletLogPrintf("Created post-quantum (P2MR) keys. They are not covered by earlier backups: back up the wallet again.\n");
+    WalletLogPrintf("Created post-quantum (P2MR) keys from a random secret (this wallet has no master key to derive them from). They are not covered by earlier backups: back up the wallet again, or use exportpqsecret.\n");
     return pq;
+}
+
+namespace {
+bool IsValidExtKey(const CExtKey& key) { return key.key.IsValid(); }
+bool IsValidExtKey(const CExtPubKey& key) { return key.pubkey.IsValid(); }
+
+/** The root of a descriptor string that is an extended key of depth 0 followed by a hardened derivation step.
+ *  The string is cut into base58 words; the first that decodes as an extended key (private or public, as
+ *  asked) is the root. Returns nullopt if there is none or it does not qualify. */
+template <typename ExtKey>
+std::optional<ExtKey> DescriptorMasterKey(const std::string& desc, ExtKey (*decode)(const std::string&))
+{
+    static constexpr std::string_view BASE58{"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"};
+    size_t pos{0};
+    while (pos < desc.size()) {
+        const size_t begin{desc.find_first_of(BASE58, pos)};
+        if (begin == std::string::npos) break;
+        size_t end{desc.find_first_not_of(BASE58, begin)};
+        if (end == std::string::npos) end = desc.size();
+        pos = end;
+        if (end - begin < 100) continue; // extended keys are 111 characters in base58
+        ExtKey key{decode(desc.substr(begin, end - begin))};
+        if (!IsValidExtKey(key)) continue;
+        if (key.nDepth != 0) return std::nullopt;
+        // The first step below the root must be hardened: an exposed non-hardened child key, with the chain
+        // code of its parent, leads back to the parent private key.
+        if (end >= desc.size() || desc[end] != '/') return std::nullopt;
+        const size_t step_end{desc.find_first_of("/),", end + 1)};
+        const std::string step{desc.substr(end + 1, step_end == std::string::npos ? std::string::npos : step_end - end - 1)};
+        if (step.size() < 2 || (step.back() != 'h' && step.back() != 'H' && step.back() != '\'')) return std::nullopt;
+        return key;
+    }
+    return std::nullopt;
+}
+} // namespace
+
+std::optional<CWallet::PQMasterKey> CWallet::GetPQMasterKey(bool material) const
+{
+    AssertLockHeld(cs_wallet);
+    if (IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) return std::nullopt;
+    if (IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
+        for (const OutputType type : {OutputType::BECH32, OutputType::BECH32M, OutputType::P2SH_SEGWIT, OutputType::LEGACY}) {
+            const auto* desc_man = dynamic_cast<const DescriptorScriptPubKeyMan*>(GetScriptPubKeyMan(type, /*internal=*/false));
+            if (!desc_man) continue;
+            // The first active one decides: never fall back to another descriptor when this one is locked.
+            PQMasterKey result{PQSecretOrigin::DESCRIPTOR_MASTER, {}, {}};
+            if (material) {
+                std::string desc;
+                if (!desc_man->GetDescriptorString(desc, /*priv=*/true)) return std::nullopt;
+                const auto key{DescriptorMasterKey<CExtKey>(desc, [](const std::string& s) { return DecodeExtKey(s); })};
+                memory_cleanse(desc.data(), desc.size());
+                if (!key) return std::nullopt;
+                result.id = key->key.GetPubKey().GetID();
+                result.material.assign(key->chaincode.begin(), key->chaincode.end());
+                result.material.insert(result.material.end(), key->key.begin(), key->key.end());
+                CExtKey wipe{*key};
+                memory_cleanse(&wipe, sizeof(wipe));
+            } else {
+                std::string desc;
+                {
+                    LOCK(desc_man->cs_desc_man);
+                    desc = desc_man->GetWalletDescriptor().descriptor->ToString();
+                }
+                const auto key{DescriptorMasterKey<CExtPubKey>(desc, [](const std::string& s) { return DecodeExtPubKey(s); })};
+                if (!key) return std::nullopt;
+                result.id = key->pubkey.GetID();
+            }
+            return result;
+        }
+        return std::nullopt;
+    }
+    const LegacyScriptPubKeyMan* legacy = GetLegacyScriptPubKeyMan();
+    if (!legacy || !legacy->IsHDEnabled()) return std::nullopt;
+    PQMasterKey result{PQSecretOrigin::HD_SEED, legacy->GetHDChain().seed_id, {}};
+    if (material) {
+        CKey seed;
+        if (!legacy->GetKey(result.id, seed)) return std::nullopt;
+        result.material.assign(seed.begin(), seed.end());
+    }
+    return result;
+}
+
+bool CWallet::PQSecretFromCurrentMaster() const
+{
+    AssertLockHeld(cs_wallet);
+    const PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
+    if (!pq || !pq->IsSetUp()) return false;
+    CKeyID origin_id;
+    const PQSecretOrigin origin{pq->GetOrigin(&origin_id)};
+    if (origin == PQSecretOrigin::NONE) return false;
+    const auto master{GetPQMasterKey(/*material=*/false)};
+    return master && master->origin == origin && master->id == origin_id;
+}
+
+void CWallet::MaybeSetupDerivedPQKeys()
+{
+    AssertLockHeld(cs_wallet);
+    const PQScriptPubKeyMan* existing = GetPQScriptPubKeyMan();
+    if (existing && existing->HasAnyState()) return;
+    if (IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS) || IsLocked()) return;
+    if (!IsPQActive() && !IsPQPreparing()) return;
+    if (!GetPQMasterKey(/*material=*/false)) return;
+    auto pq = GetOrCreatePQScriptPubKeyMan();
+    if (!pq) WalletLogPrintf("Could not create the post-quantum keys from the imported master key: %s\n", util::ErrorString(pq).original);
 }
 
 std::optional<bilingual_str> CWallet::ImportPQSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change)

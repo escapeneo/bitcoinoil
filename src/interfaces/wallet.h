@@ -278,6 +278,10 @@ public:
     //! wallet's seed, so backups made before they were created do not contain them.
     virtual bool hasPQKeys() = 0;
 
+    //! Whether the post-quantum secret is derived from the wallet's current master key (a seed or
+    //! descriptor backup restores the post-quantum keys).
+    virtual bool pqSecretFromMaster() = 0;
+
     //! BTCOIL-PQ-001: whether the post-quantum upgrade is active for the next block: new addresses are P2MR.
     virtual bool isPQActive() = 0;
 

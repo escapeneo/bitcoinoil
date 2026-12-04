@@ -130,7 +130,7 @@ Check that the explorer and ElectrumX follow both directions.
 ```bash
 pqcli -rpcwallet=t getwalletinfo | grep pq_keys      # true once a P2MR address exists
 ```
-PQ keys are **not** derived from the old seed. A backup taken before the first `btco1z…` address does not contain them, so back up the wallet file again after creating one.
+PQ keys are derived from the wallet's master key (`pq_secret_from_master: true`), so a backup of the descriptors (`listdescriptors true`) restores them: import it into a new blank wallet with `importdescriptors` and the P2MR coins come back after the rescan. If `pq_secret_from_master` is false (wallet without a master key, imported secret, or encrypted after it got PQ keys), `getwalletinfo` shows `pq_backup_warning`: back up the wallet file again, or use `exportpqsecret`.
 
 ## Clean up
 

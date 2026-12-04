@@ -80,8 +80,9 @@ static RPCHelpMan getwalletinfo()
                             {RPCResult::Type::NUM, "progress", "scanning progress percentage [0.0, 1.0]"},
                         }, /*skip_type_check=*/true},
                         {RPCResult::Type::BOOL, "descriptors", "whether this wallet uses descriptors for scriptPubKey management"},
-                        {RPCResult::Type::BOOL, "pq_keys", "whether this wallet holds post-quantum (P2MR) keys. These are NOT recoverable from the wallet's seed words: the wallet file must be backed up again after they are created"},
-                        {RPCResult::Type::STR, "pq_backup_warning", /*optional=*/true, "(only present with pq_keys) how to back up the post-quantum keys: they are not in the seed words or in listdescriptors"},
+                        {RPCResult::Type::BOOL, "pq_keys", "whether this wallet holds post-quantum (P2MR) keys"},
+                        {RPCResult::Type::BOOL, "pq_secret_from_master", /*optional=*/true, "(only present with pq_keys) whether the post-quantum secret is derived from the wallet's current master key, so that a backup of the descriptors (listdescriptors true) or of the HD seed restores the post-quantum keys"},
+                        {RPCResult::Type::STR, "pq_backup_warning", /*optional=*/true, "(only present with pq_keys when pq_secret_from_master is false) how to back up the post-quantum keys: the seed and listdescriptors do not restore them"},
                         {RPCResult::Type::NUM, "pq_keypoolsize", /*optional=*/true, "(only present with pq_keys) how many post-quantum keys are derived ahead, for receiving and change together (see -pqkeypool and keypoolrefill)"},
                         {RPCResult::Type::BOOL, "external_signer", "whether this wallet is configured to use an external signer such as a hardware wallet"},
                     }},
@@ -145,7 +146,11 @@ static RPCHelpMan getwalletinfo()
     }
     obj.pushKV("descriptors", pwallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS));
     obj.pushKV("pq_keys", pwallet->IsWalletFlagSet(WALLET_FLAG_PQ_KEYS));
-    if (pwallet->IsWalletFlagSet(WALLET_FLAG_PQ_KEYS)) obj.pushKV("pq_backup_warning", PQBackupWarning());
+    if (pwallet->IsWalletFlagSet(WALLET_FLAG_PQ_KEYS)) {
+        const bool derived{pwallet->PQSecretFromCurrentMaster()};
+        obj.pushKV("pq_secret_from_master", derived);
+        if (!derived) obj.pushKV("pq_backup_warning", PQBackupWarning());
+    }
     if (const PQScriptPubKeyMan* pq = pwallet->GetPQScriptPubKeyMan(); pq && pq->IsSetUp()) {
         obj.pushKV("pq_keypoolsize", (uint64_t)pq->GetKeyPoolSize());
     }
@@ -591,6 +596,8 @@ static RPCHelpMan sethdseed()
 
     spk_man.SetHDSeed(master_pub_key);
     if (flush_key_pool) spk_man.NewKeyPool();
+    // BTCOIL-PQ-001: a wallet without post-quantum keys derives them from this seed (restore with rescanblockchain).
+    pwallet->MaybeSetupDerivedPQKeys();
 
     return UniValue::VNULL;
 },

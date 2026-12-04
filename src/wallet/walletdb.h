@@ -82,6 +82,7 @@ extern const std::string PQ_CHECK;
 extern const std::string PQ_CSECRET;
 extern const std::string PQ_KEY;
 extern const std::string PQ_NEXT;
+extern const std::string PQ_ORIGIN;
 extern const std::string PQ_SECRET;
 extern const std::string MWEB_SPEND_KEY_SCRUB;
 extern const std::string NAME;
@@ -308,6 +309,7 @@ public:
     bool WritePQCheckPubKey(const std::vector<unsigned char>& pubkey);
     bool WritePQKey(uint32_t account, uint32_t index, const std::vector<unsigned char>& pubkey);
     bool WritePQNextIndex(uint32_t account, uint32_t next);
+    bool WritePQOrigin(uint8_t origin, const CKeyID& master_id);
 
     bool WriteDescriptorKey(const uint256& desc_id, const CPubKey& pubkey, const CPrivKey& privkey);
     bool WriteCryptedDescriptorKey(const uint256& desc_id, const CPubKey& pubkey, const std::vector<unsigned char>& secret);

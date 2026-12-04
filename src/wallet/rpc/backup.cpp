@@ -116,7 +116,11 @@ static void EnsureBlockDataFromTime(const CWallet& wallet, int64_t timestamp)
 }
 
 /** BTCOIL-PQ-001: the post-quantum secret is random, not derived from the wallet's seed, and has no descriptor. */
-static const std::string PQ_BACKUP_WARNING{"This wallet holds post-quantum (P2MR) keys. Their secret is not derived from the wallet's seed and has no descriptor: listdescriptors, seed words and backups made before the keys were created do not contain it. Back it up with backupwallet or exportpqsecret."};
+/** BTCOIL-PQ-001: for wallets whose post-quantum secret is NOT derived from their current master key (random
+ *  because the wallet had no master key, imported with importpqsecret, created by an earlier test build, or the
+ *  master key was replaced since, for example by encryptwallet). A wallet whose secret is derived from its
+ *  current master key needs no warning: a backup of the descriptors or of the HD seed restores it. */
+static const std::string PQ_BACKUP_WARNING{"This wallet holds post-quantum (P2MR) keys whose secret is not derived from the wallet's current master key: listdescriptors, the HD seed and backups made before the keys were created do not restore them. Back them up with backupwallet or exportpqsecret."};
 
 const std::string& PQBackupWarning() { return PQ_BACKUP_WARNING; }
 
@@ -822,7 +826,9 @@ RPCHelpMan dumpwallet()
     const CWallet& wallet = *pwallet;
     // BTCOIL-PQ-001: say where the post-quantum secret is, since this command cannot write it here.
     if (!wallet.GetLegacyScriptPubKeyMan() && wallet.IsWalletFlagSet(WALLET_FLAG_PQ_KEYS)) {
-        throw JSONRPCError(RPC_WALLET_ERROR, "Only legacy wallets are supported by this command. " + PQ_BACKUP_WARNING);
+        const bool derived{WITH_LOCK(wallet.cs_wallet, return wallet.PQSecretFromCurrentMaster())};
+        throw JSONRPCError(RPC_WALLET_ERROR, "Only legacy wallets are supported by this command. " +
+                           (derived ? std::string{"The post-quantum keys of this wallet are derived from its master key: listdescriptors true backs them up."} : PQ_BACKUP_WARNING));
     }
     const LegacyScriptPubKeyMan& spk_man = EnsureConstLegacyScriptPubKeyMan(wallet);
 
@@ -1815,6 +1821,9 @@ RPCHelpMan importdescriptors()
                 rescan = true;
             }
         }
+        // BTCOIL-PQ-001: a restored master key also restores the post-quantum keys derived from it. Create
+        // them before the rescan, so that it finds the P2MR coins too.
+        if (rescan) pwallet->MaybeSetupDerivedPQKeys();
         pwallet->ConnectScriptPubKeyManNotifiers();
     }
 
@@ -1893,7 +1902,7 @@ RPCHelpMan listdescriptors()
                     {RPCResult::Type::NUM, "next_index", /*optional=*/true, "The next index to generate addresses from; defined only for ranged descriptors"},
                 }},
             }},
-            {RPCResult::Type::STR, "warning", /*optional=*/true, "(only if the wallet holds post-quantum keys) the post-quantum (P2MR) keys are not listed: back them up with exportpqsecret or backupwallet"},
+            {RPCResult::Type::STR, "warning", /*optional=*/true, "(only if the wallet holds post-quantum keys whose secret is not derived from its current master key) the post-quantum (P2MR) keys are not restored from these descriptors: back them up with exportpqsecret or backupwallet"},
         }},
         RPCExamples{
             HelpExampleCli("listdescriptors", "") + HelpExampleRpc("listdescriptors", "")
@@ -1986,7 +1995,9 @@ RPCHelpMan listdescriptors()
     response.pushKV("wallet_name", wallet->GetName());
     response.pushKV("descriptors", descriptors);
     // BTCOIL-PQ-001: never let this look like a complete backup when it is not.
-    if (wallet->IsWalletFlagSet(WALLET_FLAG_PQ_KEYS)) response.pushKV("warning", PQ_BACKUP_WARNING);
+    if (wallet->IsWalletFlagSet(WALLET_FLAG_PQ_KEYS) && !WITH_LOCK(wallet->cs_wallet, return wallet->PQSecretFromCurrentMaster())) {
+        response.pushKV("warning", PQ_BACKUP_WARNING);
+    }
 
     return response;
 },

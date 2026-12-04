@@ -589,13 +589,15 @@ bool WalletModel::isWalletEnabled()
 void WalletModel::warnPQBackupOnce(QWidget* parent)
 {
     if (!m_wallet->hasPQKeys()) return;
+    // Derived from the wallet's master key: the seed or descriptor backup the user already has restores them.
+    if (m_wallet->pqSecretFromMaster()) return;
     QSettings settings;
     const QString key = QStringLiteral("PQBackupWarned/") + getWalletName();
     if (settings.value(key, false).toBool()) return;
     settings.setValue(key, true);
     QMessageBox::warning(parent, tr("Back up this wallet again"),
         tr("This wallet now holds post-quantum keys.\n\n"
-           "They are new keys that are NOT derived from your recovery phrase or seed, and backups made before now do not contain them. "
+           "They are NOT derived from this wallet's current master key or seed (it has none, or it was replaced), and backups made before now do not contain them. "
            "Coins sent to this wallet's new addresses, including change from your own payments, can only be recovered from a backup made from now on.\n\n"
            "Use File > Backup Wallet now and keep the new backup file safe."));
 }

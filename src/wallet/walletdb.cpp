@@ -53,6 +53,7 @@ const std::string PQ_CHECK{"pqcheck"};
 const std::string PQ_CSECRET{"pqcsecret"};
 const std::string PQ_KEY{"pqkey"};
 const std::string PQ_NEXT{"pqnext"};
+const std::string PQ_ORIGIN{"pqorigin"};
 const std::string PQ_SECRET{"pqsecret"};
 const std::string MWEB_SPEND_KEY_SCRUB{"mweb_spend_key_scrub"};
 const std::string NAME{"name"};
@@ -305,6 +306,11 @@ bool WalletBatch::WritePQCheckPubKey(const std::vector<unsigned char>& pubkey)
 bool WalletBatch::WritePQKey(uint32_t account, uint32_t index, const std::vector<unsigned char>& pubkey)
 {
     return WriteIC(std::make_pair(DBKeys::PQ_KEY, std::make_pair(account, index)), pubkey);
+}
+
+bool WalletBatch::WritePQOrigin(uint8_t origin, const CKeyID& master_id)
+{
+    return WriteIC(DBKeys::PQ_ORIGIN, std::make_pair(origin, master_id));
 }
 
 bool WalletBatch::WritePQNextIndex(uint32_t account, uint32_t next)
@@ -1011,6 +1017,13 @@ ReadKeyValue(CWallet* pwallet, DataStream& ssKey, CDataStream& ssValue,
             ssValue >> next;
             if (!pwallet->LoadPQScriptPubKeyMan().LoadNextIndex(account, next)) {
                 strErr = "Error reading wallet database: invalid post-quantum index record";
+                return false;
+            }
+        } else if (strType == DBKeys::PQ_ORIGIN) {
+            std::pair<uint8_t, CKeyID> origin;
+            ssValue >> origin;
+            if (!pwallet->LoadPQScriptPubKeyMan().LoadOrigin(origin.first, origin.second)) {
+                strErr = "Error reading wallet database: invalid post-quantum origin record";
                 return false;
             }
         } else if (strType == DBKeys::LOCKED_UTXO) {
