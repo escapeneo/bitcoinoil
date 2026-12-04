@@ -3,17 +3,21 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """BTCOIL-PQ-001 edge cases: reorganisations across each stage boundary, the mempool at each boundary,
-damaged post-quantum wallet records, and wallets without private keys.
+damaged post-quantum wallet records, and wallets without private keys. At the switch-off, a P2MR spend
+through a plain tapscript leaf (valid until then) must leave the mempool, or no block could be built.
 
 Stages on this regtest chain: PQHeight 300, Phase A 305, EC switch-off 312.
 Ported from the Shibacoin post-quantum work.
 """
 from decimal import Decimal
+import hashlib
 import os
 import shutil
 import sqlite3
 import struct
 
+from test_framework.messages import COIN, COutPoint, CTransaction, CTxIn, CTxInWitness, CTxOut
+from test_framework.segwit_addr import encode_segwit_address
 from test_framework.test_framework import BitcoinOilTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
@@ -22,6 +26,11 @@ PHASE_A = 305
 EC_OFF = 312
 P2MR_PREFIX = "rbtco1z"
 RAW_FEE = Decimal("0.01")
+
+
+def tagged_hash(tag, data):
+    t = hashlib.sha256(tag.encode()).digest()
+    return hashlib.sha256(t + t + data).digest()
 
 
 def db_key(name, *ints):
@@ -107,14 +116,38 @@ class PQEdgeTest(BitcoinOilTestFramework):
         assert_equal(node.gettransaction(to_legacy)["confirmations"], 1)
 
         self.log.info("EC switch-off boundary: a classical spend leaves the mempool")
+        # A P2MR output whose tree has a plain tapscript leaf (OP_TRUE) next to an unused branch. Before the
+        # switch-off a spend through that leaf is valid; after it only the SLH-DSA leaf may be used.
+        leaf_script = bytes([0x51])
+        leaf = tagged_hash("TapLeaf", bytes([0xc0, len(leaf_script)]) + leaf_script)
+        sibling = b"\x07" * 32
+        root = tagged_hash("TapBranch", b"".join(sorted([leaf, sibling])))
+        tapleaf_spk = bytes.fromhex("5220") + root
+        tapleaf_fund = node.sendtoaddress(encode_segwit_address("rbtco", 2, root), 1)
         self.mine(node, EC_OFF - 2 - node.getblockcount(), mining)  # 310
+        fund_vout = [o["n"] for o in node.getrawtransaction(tapleaf_fund, True)["vout"] if o["scriptPubKey"]["hex"] == tapleaf_spk.hex()][0]
+        tx = CTransaction()
+        tx.vin = [CTxIn(COutPoint(int(tapleaf_fund, 16), fund_vout))]
+        tx.vout = [CTxOut(int(Decimal("0.999") * COIN), tapleaf_spk)]
+        tx.wit.vtxinwit = [CTxInWitness()]
+        tx.wit.vtxinwit[0].scriptWitness.stack = [leaf_script, bytes([0xc1]) + sibling]
+        tx.rehash()
+        tapleaf_spend_hex = tx.serialize().hex()
+        tapleaf_spend = node.sendrawtransaction(tapleaf_spend_hex)
         utxos = [u for u in node.listunspent() if not self.is_p2mr(node, u["txid"], u["vout"]) and u["spendable"]]
         migrate_hex = self.spend(node, utxos[0], pq)
         migrate = node.sendrawtransaction(migrate_hex)
         pq_utxos = [u for u in node.listunspent() if self.is_p2mr(node, u["txid"], u["vout"]) and u["spendable"]]
         pq_spend = node.sendrawtransaction(self.spend(node, pq_utxos[0], pq))
+        assert tapleaf_spend in node.getrawmempool()
         self.generateblock(node, mining, [], sync_fun=self.no_op)  # 311, empty: the next block has EC switched off
-        assert_equal(node.getrawmempool(), [pq_spend])  # the P2MR spend stays
+        # The SLH-DSA spend stays. The tapscript-leaf spend also spends P2MR, but fails the scripts of the next
+        # block: left in the mempool it would make every block template invalid.
+        assert_equal(node.getrawmempool(), [pq_spend])
+        assert_raises_rpc_error(-26, "post-quantum", node.sendrawtransaction, tapleaf_spend_hex)
+        self.log.info("Templates are still valid after the switch-off (getblocktemplate, createauxblock)")
+        node.getblocktemplate({"rules": ["segwit", "mweb"]})
+        node.createauxblock(mining)
         assert_raises_rpc_error(-26, "secp256k1 signatures are disabled", node.sendrawtransaction, migrate_hex)
         self.log.info("A block past the switch-off that contains it is invalid")
         assert_raises_rpc_error(-25, "", node.rpc.generateblock, mining, [migrate_hex])
