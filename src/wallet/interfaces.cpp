@@ -459,6 +459,11 @@ public:
         result.balance = bal.m_mine_trusted;
         result.unconfirmed_balance = bal.m_mine_untrusted_pending;
         result.immature_balance = bal.m_mine_immature;
+        result.classical_balance = bal.m_mine_classical;
+        result.classical_immature_balance = bal.m_mine_classical_immature;
+        result.frozen_balance = bal.m_mine_frozen;
+        result.pq_ec_off_height = bal.m_pq_ec_off_height;
+        result.pq_blocks_left = bal.m_pq_blocks_left;
         result.have_watch_only = haveWatchOnly();
         if (result.have_watch_only) {
             result.watch_only_balance = bal.m_watchonly_trusted;
@@ -552,6 +557,11 @@ public:
     bool hasExternalSigner() override { return m_wallet->IsWalletFlagSet(WALLET_FLAG_EXTERNAL_SIGNER); }
     bool privateKeysDisabled() override { return m_wallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS); }
     bool hasPQKeys() override { return m_wallet->IsWalletFlagSet(WALLET_FLAG_PQ_KEYS); }
+    bool isPQActive() override
+    {
+        LOCK(m_wallet->cs_wallet);
+        return m_wallet->IsPQActive();
+    }
     bool taprootEnabled() override {
         if (m_wallet->IsLegacy()) return false;
         auto spk_man = m_wallet->GetScriptPubKeyMan(OutputType::BECH32M, /*internal=*/false);

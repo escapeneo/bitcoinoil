@@ -48,6 +48,9 @@ public:
 
     void setAddress(const QString &address);
     void pasteEntry(const SendCoinsRecipient &rv);
+    /** BTCOIL-PQ-001: fill in a payment of the wallet's classical coins to address. At most max_inputs
+     *  coins go into one payment; returns how many classical coins are left for another one. */
+    int prepareMigration(const QString& address, int max_inputs = 400);
     bool handlePaymentRequest(const SendCoinsRecipient &recipient);
 
     // Only used for testing-purposes

@@ -714,6 +714,7 @@ void BitcoinOilGUI::addWallet(WalletModel* walletModel)
     connect(wallet_view, &WalletView::outOfSyncWarningClicked, this, &BitcoinOilGUI::showModalOverlay);
     connect(wallet_view, &WalletView::transactionClicked, this, &BitcoinOilGUI::gotoHistoryPage);
     connect(wallet_view, &WalletView::coinsSent, this, &BitcoinOilGUI::gotoHistoryPage);
+    connect(wallet_view, &WalletView::sendPageRequested, this, [this] { gotoSendCoinsPage(); });
     connect(wallet_view, &WalletView::message, [this](const QString& title, const QString& message, unsigned int style) {
         this->message(title, message, style);
     });

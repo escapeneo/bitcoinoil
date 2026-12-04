@@ -58,8 +58,17 @@ class PQWalletTest(BitcoinOilTestFramework):
         psbt = node.walletcreatefundedpsbt([], [{legacy: 1}])["psbt"]
         assert node.walletprocesspsbt(psbt)["complete"]
 
+        assert "classical" not in node.getbalances()["mine"]  # nothing to report before the upgrade
+
         self.log.info("At PQHeight new addresses and change are P2MR")
         self.generatetoaddress(node, PQ_HEIGHT - 1 - node.getblockcount(), legacy)
+        self.log.info("The wallet reports what is still to migrate, and how long is left")
+        mine = node.getbalances()["mine"]
+        assert_equal(mine["classical"], mine["trusted"] + mine["immature"])
+        assert_equal(mine["classical_immature"], mine["immature"])  # newly mined, cannot be moved yet
+        assert_equal(mine["frozen"], 0)
+        assert_equal(mine["classical_switchoff_height"], EC_OFF)
+        assert_equal(mine["classical_blocks_left"], EC_OFF - PQ_HEIGHT)
         pq1 = node.getnewaddress()
         assert pq1.startswith(P2MR_PREFIX)
         assert node.getrawchangeaddress().startswith(P2MR_PREFIX)
@@ -170,6 +179,20 @@ class PQWalletTest(BitcoinOilTestFramework):
         self.sync_mempools()
         self.generatetoaddress(node, 2, mining_addr)  # 120, 121
         assert_equal(node.gettransaction(final)["confirmations"], 2)
+        self.log.info("Frozen coins are reported on their own and are in no other balance")
+        mine = node.getbalances()["mine"]
+        assert_greater_than(mine["frozen"], 0)
+        assert_equal(mine["classical"], 0)
+        assert_equal(mine["classical_immature"], 0)
+        assert_equal(mine["classical_blocks_left"], 0)
+        spendable = [u for u in node.listunspent() if u["spendable"]]
+        assert all(self.is_p2mr(node, u["txid"], u["vout"]) for u in spendable)
+        assert_equal(mine["trusted"], sum(u["amount"] for u in spendable))
+        assert_equal(node.getbalance(), mine["trusted"])
+        frozen_utxos = [u for u in node.listunspent() if not u["spendable"]]
+        # The regtest schedule is too short for the last classical coinbases to mature: frozen also holds those.
+        assert_greater_than(mine["frozen"] + Decimal("0.00000001"), sum(u["amount"] for u in frozen_utxos))
+        assert_raises_rpc_error(-6, "frozen by the post-quantum upgrade", node.sendtoaddress, pq1, mine["trusted"] + 1)
         assert_equal(other.getblockcount(), 121)
 
 

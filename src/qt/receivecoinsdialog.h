@@ -57,6 +57,9 @@ private:
     QAction* copyMessageAction;
     QAction* copyAmountAction;
     const PlatformStyle *platformStyle;
+    //! BTCOIL-PQ-001: whether the address type shows that new addresses are post-quantum.
+    bool m_pq_address_type_shown{false};
+    int m_index_before_pq{0};
 
     QModelIndex selectedRow();
     void copyColumnToClipboard(int column);
@@ -68,6 +71,7 @@ private Q_SLOTS:
     void on_recentRequestsView_doubleClicked(const QModelIndex &index);
     void recentRequestsView_selectionChanged(const QItemSelection &selected, const QItemSelection &deselected);
     void updateDisplayUnit();
+    void updateAddressTypeNote();
     void showMenu(const QPoint &point);
     void copyURI();
     void copyAddress();

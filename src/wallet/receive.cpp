@@ -465,6 +465,37 @@ Balance GetBalance(const CWallet& wallet, const int min_depth, bool avoid_reuse)
             ret.m_mine_immature += CachedTxGetImmatureCredit(wallet, wtx, ISMINE_SPENDABLE);
             ret.m_watchonly_immature += CachedTxGetImmatureCredit(wallet, wtx, ISMINE_WATCH_ONLY);
         }
+
+        // BTCOIL-PQ-001: classical coins have to be migrated before the EC switch-off and are frozen by it.
+        // Nothing to report before the upgrade is active. Ported from the Shibacoin post-quantum work.
+        if (wallet.IsPQActive()) {
+            const Consensus::Params& params = Params().GetConsensus();
+            const bool ec_off = wallet.IsPQECOff();
+            if (params.PQECOffHeight != std::numeric_limits<int>::max()) {
+                ret.m_pq_ec_off_height = params.PQECOffHeight;
+                ret.m_pq_blocks_left = ec_off ? 0 : params.PQECOffHeight - (wallet.GetLastBlockHeight() + 1);
+            }
+            CAmount classical_trusted{0}, classical_immature{0};
+            for (const auto& [txid, wtx] : wallet.mapWallet) {
+                if (wallet.GetTxDepthInMainChain(wtx) < 1) continue;
+                const bool immature = wallet.IsTxImmature(wtx);
+                for (unsigned int i = 0; i < wtx.tx->vout.size(); ++i) {
+                    const CTxOut& out = wtx.tx->vout[i];
+                    if (out.scriptPubKey.IsPayToMerkleRoot()) continue;
+                    const AnyOutputID output_id{COutPoint(wtx.GetHash(), i)};
+                    if (!(wallet.IsMine(output_id) & ISMINE_SPENDABLE) || wallet.IsSpent(output_id)) continue;
+                    (immature ? classical_immature : classical_trusted) += out.nValue;
+                }
+            }
+            if (ec_off) {
+                ret.m_mine_frozen = classical_trusted + classical_immature;
+                ret.m_mine_trusted -= std::min(ret.m_mine_trusted, classical_trusted);
+                ret.m_mine_immature -= std::min(ret.m_mine_immature, classical_immature);
+            } else {
+                ret.m_mine_classical = classical_trusted + classical_immature;
+                ret.m_mine_classical_immature = classical_immature;
+            }
+        }
     }
     return ret;
 }

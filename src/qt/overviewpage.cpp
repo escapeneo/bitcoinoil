@@ -16,10 +16,16 @@
 #include <qt/transactiontablemodel.h>
 #include <qt/walletmodel.h>
 
+#include <chainparams.h>
+
 #include <QAbstractItemDelegate>
 #include <QApplication>
 #include <QDateTime>
+#include <QLabel>
+#include <QMessageBox>
 #include <QPainter>
+#include <QSettings>
+#include <QTimer>
 #include <QStatusTipEvent>
 
 #include <algorithm>
@@ -78,7 +84,9 @@ public:
 
         painter->setPen(foreground);
         QRect boundingRect;
-        painter->drawText(addressRect, Qt::AlignLeft | Qt::AlignVCenter, address, &boundingRect);
+        // Post-quantum addresses are long: keep both ends readable instead of cutting the tail off.
+        const QString elided_address = painter->fontMetrics().elidedText(address, Qt::ElideMiddle, addressRect.width());
+        painter->drawText(addressRect, Qt::AlignLeft | Qt::AlignVCenter, elided_address, &boundingRect);
 
         if(amount < 0)
         {
@@ -162,6 +170,90 @@ OverviewPage::OverviewPage(const PlatformStyle *platformStyle, QWidget *parent) 
     showOutOfSyncWarning(true);
     connect(ui->labelWalletStatus, &QPushButton::clicked, this, &OverviewPage::outOfSyncWarningClicked);
     connect(ui->labelTransactionsStatus, &QPushButton::clicked, this, &OverviewPage::outOfSyncWarningClicked);
+
+    // BTCOIL-PQ-001: post-quantum upgrade notice, under the balances. Hidden unless the wallet holds
+    // classical coins while the upgrade is active. Ported from the Shibacoin post-quantum work.
+    m_pq_notice = new QLabel(this);
+    m_pq_notice->setWordWrap(true);
+    m_pq_notice->setTextFormat(Qt::RichText);
+    m_pq_notice->setTextInteractionFlags(Qt::TextBrowserInteraction);
+    m_pq_notice->setStyleSheet("QLabel { padding: 6px; border: 1px solid #cc8800; border-radius: 4px; }");
+    m_pq_notice->setVisible(false);
+    ui->verticalLayout_4->addWidget(m_pq_notice);
+    connect(m_pq_notice, &QLabel::linkActivated, this, [this](const QString& link) {
+        if (link == "migrate") {
+            Q_EMIT migrateClicked();
+        } else {
+            showPQExplanation(link == "frozen");
+        }
+    });
+}
+
+void OverviewPage::updatePQNotice()
+{
+    if (!walletModel || walletModel->wallet().privateKeysDisabled()) {
+        m_pq_notice->setVisible(false);
+        return;
+    }
+    const BitcoinOilUnit unit = walletModel->getOptionsModel()->getDisplayUnit();
+    const auto amount = [&](CAmount value) {
+        return BitcoinOilUnits::formatWithPrivacy(unit, value, BitcoinOilUnits::SeparatorStyle::ALWAYS, m_privacy);
+    };
+    QString text;
+    if (m_balances.frozen_balance > 0) {
+        text = tr("<b>Frozen: %1</b><br>Coins in classical addresses, frozen by the post-quantum upgrade. They are not part of the balances above. <a href=\"frozen\">What does this mean?</a>").arg(amount(m_balances.frozen_balance));
+    } else if (m_balances.classical_balance > 0 && m_balances.pq_ec_off_height >= 0) {
+        const qint64 secs = qint64{m_balances.pq_blocks_left} * Params().GetConsensus().nPowTargetSpacing;
+        text = tr("<b>Action needed: %1 will be frozen at block %2</b><br>These coins are in classical addresses. %n block(s) are left (about %3) to move them to a post-quantum address. <a href=\"migrate\">Migrate now</a> &nbsp; <a href=\"why\">Why?</a>", "", m_balances.pq_blocks_left)
+                   .arg(amount(m_balances.classical_balance)).arg(m_balances.pq_ec_off_height).arg(GUIUtil::formatNiceTimeOffset(secs));
+    } else if (m_balances.classical_balance > 0) {
+        text = tr("<b>%1 is in classical addresses</b><br>These coins are not protected against quantum computers. <a href=\"migrate\">Move them to a post-quantum address</a> &nbsp; <a href=\"why\">Why?</a>").arg(amount(m_balances.classical_balance));
+    }
+    if (!text.isEmpty() && m_balances.frozen_balance == 0 && m_balances.classical_immature_balance > 0) {
+        text += "<br>" + tr("%1 of this is newly mined and can be moved only once it matures.").arg(amount(m_balances.classical_immature_balance));
+    }
+    m_pq_notice->setText(text);
+    m_pq_notice->setVisible(!text.isEmpty());
+
+    // Say it once, unprompted, the first time this wallet is seen with frozen coins.
+    if (m_balances.frozen_balance > 0) {
+        QSettings settings;
+        const QString key = "fFrozenCoinsNoticeShown/" + walletModel->getWalletName();
+        if (!settings.value(key, false).toBool()) {
+            settings.setValue(key, true);
+            QTimer::singleShot(0, this, [this] { showPQExplanation(true); });
+        }
+    }
+}
+
+void OverviewPage::showPQExplanation(bool frozen)
+{
+    if (!walletModel) return;
+    const BitcoinOilUnit unit = walletModel->getOptionsModel()->getDisplayUnit();
+    QString title, text;
+    if (frozen) {
+        // Say what is known and nothing more: there is no promise that these coins can ever be spent again.
+        title = tr("Frozen coins");
+        text = tr("<p><b>Frozen: %1</b></p>"
+                  "<p>These coins are held in classical (pre-quantum) addresses. The window to move them to post-quantum addresses closed at block %2, and since then the network no longer accepts classical signatures.</p>"
+                  "<p>This protects them: a quantum computer could forge a classical signature and steal the coins, and the network cannot tell the owner from a thief.</p>"
+                  "<p>Your coins have not been destroyed or moved. They remain at your addresses and this wallet still holds their keys, but under the current network rules they cannot be spent. <b>Keep your wallet file and its backups safe.</b></p>")
+                   .arg(BitcoinOilUnits::formatWithUnit(unit, m_balances.frozen_balance, false, BitcoinOilUnits::SeparatorStyle::ALWAYS))
+                   .arg(m_balances.pq_ec_off_height);
+    } else {
+        title = tr("Move your coins to post-quantum addresses");
+        text = tr("<p><b>%1 of this wallet is in classical (pre-quantum) addresses.</b></p>"
+                  "<p>A quantum computer could one day forge the signatures that protect classical addresses and steal the coins in them. Post-quantum addresses use signatures that do not have this weakness.</p>")
+                   .arg(BitcoinOilUnits::formatWithUnit(unit, m_balances.classical_balance, false, BitcoinOilUnits::SeparatorStyle::ALWAYS));
+        if (m_balances.pq_ec_off_height >= 0) {
+            text += tr("<p>From block %1 the network will no longer accept classical signatures. Coins that are still in classical addresses at that point are <b>frozen</b>: they stay at their addresses but cannot be spent.</p>").arg(m_balances.pq_ec_off_height);
+        }
+        text += tr("<p>\"Migrate now\" prepares a payment of your classical coins to a new post-quantum address of this wallet. You pay only the network fee.</p>"
+                   "<p>Post-quantum keys are not covered by the wallet seed or by older backups: <b>make a new backup of the wallet file afterwards</b> (File &gt; Backup Wallet).</p>");
+    }
+    QMessageBox box(frozen ? QMessageBox::Warning : QMessageBox::Information, title, text, QMessageBox::Ok, this);
+    box.setTextFormat(Qt::RichText);
+    box.exec();
 }
 
 void OverviewPage::handleTransactionClicked(const QModelIndex &index)
@@ -226,6 +318,9 @@ void OverviewPage::setBalance(const interfaces::WalletBalances& balances)
     ui->labelImmature->setVisible(showImmature || showWatchOnlyImmature);
     ui->labelImmatureText->setVisible(showImmature || showWatchOnlyImmature);
     ui->labelWatchImmature->setVisible(!walletModel->wallet().privateKeysDisabled() && showWatchOnlyImmature); // show watch-only immature balance
+
+    m_balances = balances;
+    updatePQNotice();
 }
 
 // show/hide watch-only labels
