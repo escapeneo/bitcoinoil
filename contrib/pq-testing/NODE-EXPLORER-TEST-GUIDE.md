@@ -139,6 +139,11 @@ pqcli stop; ./src/bitcoinoil-cli -regtest -rpcport=28592 -rpcuser=test -rpcpassw
 sleep 5; rm -rf ~/btco-pq-regtest ~/btco-pq-regtest2
 ```
 
+## Known limitations (also for the release notes)
+
+- **libbitcoinoilconsensus cannot check P2MR.** Its `verify_script` calls take one spent output, but a P2MR signature covers all of them (as with taproot). The library treats witness v2 as an unknown program and does not know the switch-off. Explorers and verifiers that use it must check P2MR spends with the node (`testmempoolaccept`, `getrawtransaction` of confirmed blocks) instead.
+- **Classical timelocked contracts that open after the switch-off cannot be migrated.** A coin whose only spending path unlocks after `pq_ec_off_height` (CLTV/CSV contracts, HTLC refunds, pre-signed transactions with a later nLockTime, payment-channel penalty or refund paths) needs a classical signature when the timelock opens, and from the switch-off none is valid. Close such contracts, or move the coins through a cooperative path, before the switch-off. Otherwise they are frozen.
+
 ## What to send us
 
 Comment on https://github.com/escapeneo/bitcoinoil/pull/27 with:
