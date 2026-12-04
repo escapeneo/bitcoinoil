@@ -89,15 +89,16 @@ class PQEdgeTest(BitcoinOilTestFramework):
         node.reconsiderblock(old_299)
         assert_equal(node.gettransaction(spend)["confirmations"], 1)
 
-        self.log.info("Phase A boundary: a transaction with a classical output leaves the mempool")
+        self.log.info("Phase A boundary: a transaction with a classical output leaves the mempool; a migration stays")
         self.mine(node, PHASE_A - 2 - node.getblockcount(), legacy)  # 303
         utxos = [u for u in node.listunspent() if not self.is_p2mr(node, u["txid"], u["vout"]) and u["spendable"]]
         to_legacy_hex = self.spend(node, utxos[0], legacy)
         to_legacy = node.sendrawtransaction(to_legacy_hex)
+        to_pq = node.sendrawtransaction(self.spend(node, utxos[1], pq))
         mining = node.getnewaddress()
         assert mining.startswith(P2MR_PREFIX)
         self.generateblock(node, mining, [], sync_fun=self.no_op)  # 304, empty: the next block is Phase A
-        assert_equal(node.getrawmempool(), [])
+        assert_equal(node.getrawmempool(), [to_pq])
         assert_raises_rpc_error(-26, "pq-output-not-p2mr", node.sendrawtransaction, to_legacy_hex)
         self.log.info("Reorganised below Phase A, the transaction is valid again")
         node.invalidateblock(node.getblockhash(PHASE_A - 1))
@@ -110,8 +111,10 @@ class PQEdgeTest(BitcoinOilTestFramework):
         utxos = [u for u in node.listunspent() if not self.is_p2mr(node, u["txid"], u["vout"]) and u["spendable"]]
         migrate_hex = self.spend(node, utxos[0], pq)
         migrate = node.sendrawtransaction(migrate_hex)
+        pq_utxos = [u for u in node.listunspent() if self.is_p2mr(node, u["txid"], u["vout"]) and u["spendable"]]
+        pq_spend = node.sendrawtransaction(self.spend(node, pq_utxos[0], pq))
         self.generateblock(node, mining, [], sync_fun=self.no_op)  # 311, empty: the next block has EC switched off
-        assert_equal(node.getrawmempool(), [])
+        assert_equal(node.getrawmempool(), [pq_spend])  # the P2MR spend stays
         assert_raises_rpc_error(-26, "secp256k1 signatures are disabled", node.sendrawtransaction, migrate_hex)
         self.log.info("A block past the switch-off that contains it is invalid")
         assert_raises_rpc_error(-25, "", node.rpc.generateblock, mining, [migrate_hex])

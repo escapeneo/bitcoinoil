@@ -400,17 +400,63 @@ bool CheckPQBlockRules(const CBlock& block, int height, const Consensus::Params&
     return true;
 }
 
-/** BTCOIL-PQ-001: the block at `height` is the first of a post-quantum stage, so the rules for the next
- *  block changed (in either direction, on connect or on disconnect). Transactions accepted under the
- *  other rules may be invalid or unsafe now: empty the mempool. Wallets rebroadcast what is still valid. */
-static void PurgeMempoolAtPQBoundary(CTxMemPool& pool, int height, const Consensus::Params& params) EXCLUSIVE_LOCKS_REQUIRED(pool.cs)
+/** BTCOIL-PQ-001: whether a mempool transaction is still acceptable in a block at `height` under the
+ *  post-quantum rules, after the stage changed. Only the rules that depend on the stage are checked: the
+ *  transaction rules (outputs, MWEB), P2MR outputs and spends below PQHeight (anyone-can-spend there), and
+ *  classical spends from the switch-off. Everything else was checked on acceptance and does not change with
+ *  the stage. A spent output that cannot be found counts as failing (the transaction is removed). */
+static bool PQMempoolTxStillValid(const CTransaction& tx, int height, const Consensus::Params& params,
+                                  const CTxMemPool& pool, const CCoinsViewCache& coins) EXCLUSIVE_LOCKS_REQUIRED(::cs_main, pool.cs)
 {
-    if (!params.IsPQBoundary(height)) return;
-    std::vector<CTransactionRef> all;
-    all.reserve(pool.mapTx.size());
-    for (const auto& entry : pool.mapTx) all.push_back(entry.GetSharedTx());
-    for (const auto& tx : all) pool.removeRecursive(*tx, MemPoolRemovalReason::EXPIRY);
-    LogPrintf("Post-quantum stage boundary at height %d: removed %u transactions from the mempool\n", height, all.size());
+    std::string reason;
+    if (!CheckPQTransactionRules(tx, height, params, reason)) return false;
+    const bool pq_active{params.IsPQActive(height)};
+    const bool ec_off{params.IsPQECOff(height)};
+    if (!pq_active) {
+        for (const CTxOut& out : tx.vout) {
+            if (out.scriptPubKey.IsPayToMerkleRoot()) return false;
+        }
+        if (tx.HasMWEBTx()) {
+            for (const PegOutCoin& pegout : tx.mweb_tx.GetPegOuts()) {
+                if (pegout.GetScriptPubKey().IsPayToMerkleRoot()) return false;
+            }
+        }
+    }
+    if (pq_active && !ec_off) return true; // inputs: nothing depends on the stage between PQHeight and EC-off
+    for (const CTxIn& txin : tx.vin) {
+        CScript spent;
+        if (const CTransactionRef parent = pool.get(txin.prevout.hash)) {
+            if (txin.prevout.n >= parent->vout.size()) return false;
+            spent = parent->vout[txin.prevout.n].scriptPubKey;
+        } else {
+            const Coin& coin = coins.AccessCoin(txin.prevout);
+            if (coin.IsSpent()) return false;
+            spent = coin.out.scriptPubKey;
+        }
+        if (!pq_active && spent.IsPayToMerkleRoot()) return false;
+        if (ec_off && !spent.IsPayToMerkleRoot() && !spent.IsMWEBHogAddr(nullptr)) return false;
+    }
+    return true;
+}
+
+/** BTCOIL-PQ-001: the next block is now at `next_height`, and the rules changed because the block at
+ *  `boundary_height` is the first of a post-quantum stage (on connect both are the same; on disconnect the
+ *  next block is one below the boundary). Remove the transactions (and their descendants) that the rules
+ *  of the next block do not accept; keep the others. */
+static void PurgeMempoolAtPQBoundary(CTxMemPool& pool, const CCoinsViewCache& coins, int boundary_height, int next_height,
+                                     const Consensus::Params& params) EXCLUSIVE_LOCKS_REQUIRED(::cs_main, pool.cs)
+{
+    if (!params.IsPQBoundary(boundary_height)) return;
+    std::vector<CTransactionRef> invalid;
+    for (const auto& entry : pool.mapTx) {
+        if (!PQMempoolTxStillValid(entry.GetTx(), next_height, params, pool, coins)) invalid.push_back(entry.GetSharedTx());
+    }
+    const size_t before{pool.mapTx.size()};
+    for (const auto& tx : invalid) {
+        if (pool.exists(GenTxid::Txid(tx->GetHash()))) pool.removeRecursive(*tx, MemPoolRemovalReason::EXPIRY);
+    }
+    LogPrintf("Post-quantum stage boundary at height %d: removed %u of %u mempool transactions that the next block (%d) does not accept\n",
+              boundary_height, before - pool.mapTx.size(), before, next_height);
 }
 
 static void LimitMempoolSize(CTxMemPool& pool, CCoinsViewCache& coins_cache)
@@ -3344,8 +3390,8 @@ bool Chainstate::DisconnectTip(BlockValidationState& state, DisconnectedBlockTra
 
     // BTCOIL-PQ-001: the next block is now pindexDelete's height; before the disconnect it was one higher.
     // If that higher height starts a stage, the mempool was filled under rules that no longer apply
-    // (for example payments to P2MR, which are anyone-can-spend below PQHeight).
-    if (m_mempool) PurgeMempoolAtPQBoundary(*m_mempool, pindexDelete->nHeight + 1, m_chainman.GetParams().GetConsensus());
+    // (for example payments to P2MR, which are anyone-can-spend below PQHeight): remove what they allowed.
+    if (m_mempool) PurgeMempoolAtPQBoundary(*m_mempool, CoinsTip(), pindexDelete->nHeight + 1, pindexDelete->nHeight, m_chainman.GetParams().GetConsensus());
 
     UpdateTip(pindexDelete->pprev);
     // Let wallets know transactions went from 1-confirmed to
@@ -3479,9 +3525,9 @@ bool Chainstate::ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew,
     if (m_mempool) {
         m_mempool->removeForBlock(blockConnecting, pindexNew->nHeight, &disconnectpool);
         // BTCOIL-PQ-001: the next block starts a post-quantum stage, so transactions accepted under the
-        // old rules may be invalid in it. Empty the mempool rather than let a miner build an invalid block;
-        // wallets rebroadcast what is still valid.
-        PurgeMempoolAtPQBoundary(*m_mempool, pindexNew->nHeight + 1, m_chainman.GetParams().GetConsensus());
+        // old rules may be invalid in it. Remove those (and their descendants) rather than let a miner
+        // build an invalid block; keep the rest.
+        PurgeMempoolAtPQBoundary(*m_mempool, CoinsTip(), pindexNew->nHeight + 1, pindexNew->nHeight + 1, m_chainman.GetParams().GetConsensus());
     }
     // Update m_chain & related variables.
     m_chain.SetTip(*pindexNew);
