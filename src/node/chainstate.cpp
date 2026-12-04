@@ -152,6 +152,28 @@ static ChainstateLoadResult CompleteChainstateInitialization(
         };
     }
 
+    // BTCOIL-PQ-001: every block from the first height with a post-quantum rule must have been validated by
+    // software that knows the rules. The "pqrules" marker in the block index database records that this
+    // node enforced them from below that height (or since a reindex, which wipes the database and so the
+    // marker). A node upgraded only after that height may have accepted blocks the rules forbid: it must
+    // validate them again before it follows the chain.
+    if (const int first_rule_height{chainman.GetConsensus().PQFirstRuleHeight()}; first_rule_height != std::numeric_limits<int>::max()) {
+        bool pq_rules_enforced{false};
+        pblocktree->ReadFlag("pqrules", pq_rules_enforced);
+        if (!pq_rules_enforced) {
+            const CBlockIndex* tip{chainman.ActiveChain().Tip()};
+            if (tip && tip->nHeight >= first_rule_height && !options.reindex && !options.reindex_chainstate) {
+                if (!chainman.GetParams().MineBlocksOnDemand()) {
+                    return {ChainstateLoadStatus::FAILURE, strprintf(_("This node was upgraded after block %d, where the post-quantum rules start to apply, so the blocks it accepted since then were not checked against them. Please restart with -reindex."), first_rule_height)};
+                }
+                LogPrintf("Warning: this regtest chain already has blocks from height %d, where post-quantum rules apply; they were not validated against them.\n", first_rule_height);
+            }
+            if (!pblocktree->WriteFlag("pqrules", true)) {
+                return {ChainstateLoadStatus::FAILURE, _("Error writing to the block database")};
+            }
+        }
+    }
+
     // Now that chainstates are loaded and we're able to flush to
     // disk, rebalance the coins caches to desired levels based
     // on the condition of each chainstate.
