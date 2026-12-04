@@ -9,6 +9,7 @@
 #include <chainparamsseeds.h>
 #include <arith_uint256.h>
 #include <consensus/amount.h>
+#include <consensus/consensus.h>
 #include <consensus/merkle.h>
 #include <consensus/params.h>
 #include <hash.h>
@@ -185,6 +186,8 @@ public:
             .nTxCount = 4791,
             .dTxRate  = 0.00203054592,
         };
+        // BTCOIL-PQ-001: no mined coin may be frozen by the classical switch-off while it is still immature.
+        assert(consensus.IsPQScheduleSane(COINBASE_MATURITY));
     }
 };
 
@@ -315,6 +318,8 @@ public:
             .nTxCount = 0,
             .dTxRate  = 0,
         };
+        // BTCOIL-PQ-001: no mined coin may be frozen by the classical switch-off while it is still immature.
+        assert(consensus.IsPQScheduleSane(COINBASE_MATURITY));
     }
 };
 
