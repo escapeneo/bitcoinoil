@@ -1663,6 +1663,12 @@ bool GenericTransactionSignatureChecker<T>::VerifySchnorrSignature(Span<const un
 }
 
 template <class T>
+bool GenericTransactionSignatureChecker<T>::VerifyPQSignature(Span<const unsigned char> sig, Span<const unsigned char> pubkey, const uint256& sighash) const
+{
+    return slhdsa::Verify(pubkey, sighash, sig);
+}
+
+template <class T>
 bool GenericTransactionSignatureChecker<T>::CheckECDSASignature(const std::vector<unsigned char>& vchSigIn, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const
 {
     CPubKey pubkey(vchPubKey);
@@ -1725,7 +1731,7 @@ bool GenericTransactionSignatureChecker<T>::CheckPQSignature(uint8_t alg, Span<c
     if (!SignatureHashSchnorr(sighash, execdata, *txTo, nIn, SIGHASH_DEFAULT, SigVersion::P2MR_PQ, *this->txdata, m_mdb)) {
         return set_error(serror, SCRIPT_ERR_PQ_SIG);
     }
-    if (!slhdsa::Verify(pubkey, sighash, sig)) return set_error(serror, SCRIPT_ERR_PQ_SIG);
+    if (!VerifyPQSignature(sig, pubkey, sighash)) return set_error(serror, SCRIPT_ERR_PQ_SIG);
     return true;
 }
 

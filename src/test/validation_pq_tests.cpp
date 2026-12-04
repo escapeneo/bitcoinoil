@@ -25,6 +25,7 @@
 #include <primitives/transaction.h>
 #include <script/interpreter.h>
 #include <script/script.h>
+#include <script/sigcache.h>
 #include <test/util/setup_common.h>
 #include <validation.h>
 
@@ -261,6 +262,25 @@ void PQChainSetup::RunStages()
     // Post-quantum spends keep working.
     const CMutableTransaction pq_spend_2 = SpendP2MR(p2mr_out_1, p2mr_val_1, p2mr);
     BOOST_CHECK_EQUAL(MempoolReject(pq_spend_2), "");
+    // The signature cache gives the same results as plain verification for SLH-DSA, before and after an
+    // entry is stored, and never accepts a corrupted signature.
+    {
+        const CTxOut spent{pq_spend.vout[0]};
+        const unsigned int flags{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_NO_EC};
+        for (const bool corrupt : {false, true}) {
+            const CTransaction tx{SpendP2MR(p2mr_out_1, p2mr_val_1, p2mr, corrupt)};
+            PrecomputedTransactionData txdata;
+            txdata.Init(tx, {spent});
+            for (const bool store : {false, true, false, true}) {
+                CachingTransactionSignatureChecker checker(&tx, 0, spent.nValue, store, txdata);
+                ScriptError err;
+                BOOST_CHECK_EQUAL(VerifyScript(tx.vin[0].scriptSig, spent.scriptPubKey, &tx.vin[0].scriptWitness, flags, checker, &err), !corrupt);
+                BOOST_CHECK_EQUAL(err, corrupt ? SCRIPT_ERR_PQ_SIG : SCRIPT_ERR_OK);
+            }
+            const TransactionSignatureChecker plain(&tx, 0, spent.nValue, txdata, MissingDataBehavior::ASSERT_FAIL);
+            BOOST_CHECK_EQUAL(VerifyScript(tx.vin[0].scriptSig, spent.scriptPubKey, &tx.vin[0].scriptWitness, flags, plain), !corrupt);
+        }
+    }
     BOOST_REQUIRE(Mine({pq_spend_2}, p2mr)); // 106
     BOOST_REQUIRE(Mine({SpendP2MR(COutPoint{migrate.GetHash(), 0}, migrate.vout[0].nValue, p2mr)}, p2mr)); // 107
     BOOST_CHECK_EQUAL(Height(), 107);
