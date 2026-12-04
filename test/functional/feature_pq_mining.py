@@ -6,6 +6,7 @@
 
 - createauxblock refuses a P2MR payout address below PQHeight and a classical one from Phase A, judged by the
   height of the block it builds.
+- getblocktemplate reports the stage heights and whether the coinbase must be P2MR (from Phase A).
 - getauxblock pays the type of address the block being built needs. A locked wallet that could not pay new
   post-quantum addresses is warned before PQHeight, and told what to do when it fails at PQHeight.
 
@@ -51,7 +52,24 @@ class PQMiningTest(BitcoinOilTestFramework):
         # Any P2MR address will do for createauxblock: it only needs the script.
         self.p2mr = encode_segwit_address("rbtco", 2, bytes(range(32)))
         self.test_createauxblock()
+        self.test_getblocktemplate()
         self.test_getauxblock()
+
+    def test_getblocktemplate(self):
+        node = self.nodes[0]
+        self.log.info("getblocktemplate reports the stages; the coinbase must be P2MR from Phase A")
+        assert_equal(node.getblockcount(), PHASE_A - 1)
+        tmpl = node.getblocktemplate({"rules": ["mweb", "segwit"]})
+        assert_equal(tmpl["height"], PHASE_A)
+        assert_equal(tmpl["pq_coinbase_must_be_p2mr"], True)
+        assert_equal((tmpl["pq_height"], tmpl["pq_phase_a_height"], tmpl["pq_ec_off_height"]), (PQ_HEIGHT, PHASE_A, EC_OFF))
+        block = node.getbestblockhash()
+        node.invalidateblock(block)
+        tmpl = node.getblocktemplate({"rules": ["mweb", "segwit"]})
+        assert_equal(tmpl["height"], PHASE_A - 1)
+        assert_equal(tmpl["pq_coinbase_must_be_p2mr"], False)
+        node.reconsiderblock(block)
+        assert_equal(node.getblockcount(), PHASE_A - 1)
 
     def test_createauxblock(self):
         node = self.nodes[0]
