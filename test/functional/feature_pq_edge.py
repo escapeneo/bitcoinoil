@@ -5,6 +5,7 @@
 """BTCOIL-PQ-001 edge cases: reorganisations across each stage boundary, the mempool at each boundary,
 damaged post-quantum wallet records, and wallets without private keys. At the switch-off, a P2MR spend
 through a plain tapscript leaf (valid until then) must leave the mempool, or no block could be built.
+The blocks just below PQHeight may not create P2MR outputs (guard window, pq-output-premature).
 
 Stages on this regtest chain: PQHeight 300, Phase A 305, EC switch-off 312.
 Ported from the Shibacoin post-quantum work.
@@ -65,7 +66,16 @@ class PQEdgeTest(BitcoinOilTestFramework):
     def run_test(self):
         node = self.nodes[0]
         legacy = node.getnewaddress()
-        self.mine(node, PQ_HEIGHT - 1, legacy)  # 299: the next block is the first post-quantum one
+        self.mine(node, PQ_HEIGHT - 2, legacy)  # 298
+        self.log.info("Guard window below PQHeight: no block may create a P2MR output")
+        foreign_p2mr = encode_segwit_address("rbtco", 2, b"\x09" * 32)
+        coin = node.listunspent()[0]
+        early_hex = self.spend(node, coin, foreign_p2mr)
+        assert_raises_rpc_error(-26, "p2mr-not-active", node.sendrawtransaction, early_hex)
+        assert_raises_rpc_error(-25, "pq-output-premature", node.rpc.generateblock, legacy, [early_hex])
+        assert_raises_rpc_error(None, "pq-output-premature", node.rpc.generateblock, foreign_p2mr, [])
+        assert_equal(node.getblockcount(), PQ_HEIGHT - 2)
+        self.mine(node, 1, legacy)  # 299: the next block is the first post-quantum one
         pq = node.getnewaddress()
         assert pq.startswith(P2MR_PREFIX)
         utxos = sorted(node.listunspent(), key=lambda u: u["confirmations"], reverse=True)

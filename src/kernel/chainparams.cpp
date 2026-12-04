@@ -554,6 +554,12 @@ public:
             consensus.vDeployments[deployment_pos].nTimeout = version_bits_params.timeout;
             consensus.vDeployments[deployment_pos].min_activation_height = version_bits_params.min_activation_height;
         }
+        if (!consensus.IsPQScheduleSane(COINBASE_MATURITY)) {
+            // BTCOIL-PQ-001: allowed on regtest so that tests run through the stages in a few blocks. Mainnet
+            // and testnet refuse such a schedule.
+            LogPrintf("Warning: this regtest post-quantum schedule (%d, %d, %d) would not be accepted on mainnet: the stages must be ordered, start at or after segwit, and leave at least %d blocks between Phase A and the classical switch-off.\n",
+                      consensus.PQHeight, consensus.PQPhaseAHeight, consensus.PQECOffHeight, COINBASE_MATURITY + Consensus::Params::PQ_MIN_BLOCKS_AFTER_MATURITY);
+        }
 
         genesis = CreateGenesisBlock(1729360338, 0, 0x207fffff, 1, 50 * COIN);
         consensus.hashGenesisBlock = genesis.GetHash();

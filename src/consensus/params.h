@@ -198,6 +198,7 @@ struct Params {
 
     /** BTCOIL-PQ-001 post-quantum upgrade. All three are heights of the candidate block.
      *  Disabled on every network until an activation height is chosen.
+     *  PQHeight - PQ_PRE_ACTIVATION_GUARD .. PQHeight - 1: no P2MR output may be created.
      *  PQHeight:       P2MR (witness v2) and the SLH-DSA leaf are validated; MWEB is paused
      *                  (no peg-ins, no new MWEB outputs).
      *  PQPhaseAHeight: new outputs must be P2MR (or unspendable, or the MWEB HogAddr).
@@ -217,9 +218,32 @@ struct Params {
      *  start-up for mainnet and testnet; regtest may use shorter schedules for tests. */
     bool IsPQScheduleSane(int coinbase_maturity) const
     {
-        if (PQHeight == std::numeric_limits<int>::max()) return true;
+        const int never{std::numeric_limits<int>::max()};
+        // Disabled means all three: a later stage must not be scheduled without the first.
+        if (PQHeight == never) return PQPhaseAHeight == never && PQECOffHeight == never;
+        // P2MR is a witness program: before segwit an output to it could be spent by anyone.
+        if (PQHeight < SegwitHeight) return false;
+        if (PQPhaseAHeight < 1) return false; // the genesis block pays a classical script
         if (PQHeight > PQPhaseAHeight || PQPhaseAHeight > PQECOffHeight) return false;
         return int64_t{PQECOffHeight} - PQPhaseAHeight >= int64_t{coinbase_maturity} + PQ_MIN_BLOCKS_AFTER_MATURITY;
+    }
+    /** Blocks just below PQHeight in which no P2MR output may be created (`pq-output-premature`). Below
+     *  PQHeight a witness v2 output is spendable by anyone. Wallets start paying to P2MR when the next
+     *  block is PQHeight; without this rule a miner who reorganises the chain back below PQHeight could
+     *  confirm such a payment in a block below PQHeight and take the output in the same block. With it,
+     *  the attacker must replace more than this many blocks. Same value on every network. */
+    static constexpr int PQ_PRE_ACTIVATION_GUARD{1440};
+    bool IsPQPreActivationGuard(int height) const
+    {
+        return PQHeight != std::numeric_limits<int>::max() && height < PQHeight &&
+               int64_t{height} >= int64_t{PQHeight} - PQ_PRE_ACTIVATION_GUARD;
+    }
+    /** First height at which any post-quantum consensus rule applies (the guard window; never the genesis
+     *  block, which is not validated), or numeric_limits<int>::max() if the upgrade is not scheduled. */
+    int PQFirstRuleHeight() const
+    {
+        if (PQHeight == std::numeric_limits<int>::max()) return PQHeight;
+        return std::max(1, PQHeight - PQ_PRE_ACTIVATION_GUARD);
     }
     /** True when height is the first block of any PQ stage. */
     bool IsPQBoundary(int height) const { return height == PQHeight || height == PQPhaseAHeight || height == PQECOffHeight; }

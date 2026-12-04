@@ -204,6 +204,20 @@ void PQChainSetup::RunStages()
     // --- Before activation (next block 101): paying to witness v2 is not relayed.
     const CMutableTransaction to_p2mr_0 = SpendP2PK(cb(0), cbv(0), p2mr);
     BOOST_CHECK_EQUAL(MempoolReject(to_p2mr_0), "p2mr-not-active");
+    // Guard window (the blocks just below PQHeight): no block may create a P2MR output, neither in a
+    // transaction nor in the coinbase, or a miner reorganising below PQHeight could take it.
+    BOOST_CHECK(params.IsPQPreActivationGuard(101));
+    BOOST_CHECK(!Mine({to_p2mr_0}, p2pk));
+    BOOST_CHECK_THROW(CreateAndProcessBlock({}, p2mr), std::runtime_error);
+    BOOST_CHECK_EQUAL(Height(), 100);
+    {
+        CBlock block;
+        block.vtx.push_back(MakeTransactionRef(to_p2mr_0));
+        BlockValidationState state;
+        BOOST_CHECK(!CheckPQBlockRules(block, 101, params, state));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "pq-output-premature");
+        BOOST_CHECK(CheckPQBlockRules(block, 102, params, state));
+    }
     BOOST_REQUIRE(Mine({}, p2pk)); // 101
 
     // --- PQHeight = 102: P2MR outputs are relayed and mined.
@@ -375,7 +389,42 @@ BOOST_FIXTURE_TEST_CASE(pq_reorg_purges_mempool, PQChainSetup)
 BOOST_AUTO_TEST_CASE(pq_schedule_sanity)
 {
     Consensus::Params p;
+    p.SegwitHeight = 0;
     BOOST_CHECK(p.IsPQScheduleSane(COINBASE_MATURITY)); // disabled
+    // Disabled means all three heights: a later stage without PQHeight is not sane.
+    p.PQPhaseAHeight = 2000;
+    BOOST_CHECK(!p.IsPQScheduleSane(COINBASE_MATURITY));
+    p.PQPhaseAHeight = std::numeric_limits<int>::max();
+    p.PQECOffHeight = 5000;
+    BOOST_CHECK(!p.IsPQScheduleSane(COINBASE_MATURITY));
+    p.PQECOffHeight = std::numeric_limits<int>::max();
+    BOOST_CHECK(!p.IsPQPreActivationGuard(0));
+    BOOST_CHECK_EQUAL(p.PQFirstRuleHeight(), std::numeric_limits<int>::max());
+    // Phase A cannot start at the genesis block (it pays a classical script).
+    p.PQHeight = 0;
+    p.PQPhaseAHeight = 0;
+    p.PQECOffHeight = 100000;
+    BOOST_CHECK(!p.IsPQScheduleSane(COINBASE_MATURITY));
+    p.PQPhaseAHeight = 1;
+    BOOST_CHECK(p.IsPQScheduleSane(COINBASE_MATURITY));
+    // P2MR must not activate before segwit.
+    p.SegwitHeight = 10;
+    BOOST_CHECK(!p.IsPQScheduleSane(COINBASE_MATURITY));
+    p.SegwitHeight = 0;
+    // The guard window: the PQ_PRE_ACTIVATION_GUARD blocks below PQHeight, clipped at the genesis block.
+    p.PQHeight = 5000;
+    p.PQPhaseAHeight = 7016;
+    p.PQECOffHeight = 26000;
+    BOOST_CHECK_EQUAL(p.PQFirstRuleHeight(), 5000 - Consensus::Params::PQ_PRE_ACTIVATION_GUARD);
+    BOOST_CHECK(!p.IsPQPreActivationGuard(5000 - Consensus::Params::PQ_PRE_ACTIVATION_GUARD - 1));
+    BOOST_CHECK(p.IsPQPreActivationGuard(5000 - Consensus::Params::PQ_PRE_ACTIVATION_GUARD));
+    BOOST_CHECK(p.IsPQPreActivationGuard(4999));
+    BOOST_CHECK(!p.IsPQPreActivationGuard(5000));
+    p.PQHeight = 100;
+    BOOST_CHECK_EQUAL(p.PQFirstRuleHeight(), 1);
+    BOOST_CHECK(p.IsPQPreActivationGuard(0));
+    p = Consensus::Params{};
+    p.SegwitHeight = 0;
     p.PQHeight = 1000;
     p.PQPhaseAHeight = 2000;
     const int min_gap = COINBASE_MATURITY + int{Consensus::Params::PQ_MIN_BLOCKS_AFTER_MATURITY};

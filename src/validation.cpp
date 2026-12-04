@@ -320,6 +320,17 @@ static bool CheckPQMWEBKernels(const std::vector<mw::Kernel>& kernels, int heigh
  *  (or, for the mempool, the next block). Returns false and sets reason on violation. */
 bool CheckPQTransactionRules(const CTransaction& tx, int height, const Consensus::Params& params, std::string& reason)
 {
+    if (params.IsPQPreActivationGuard(height)) {
+        // Just below PQHeight no P2MR output may be created: it could be spent by anyone in a block below
+        // PQHeight (see Consensus::Params::PQ_PRE_ACTIVATION_GUARD). This covers the coinbase and the
+        // HogEx, whose outputs after the first are the MWEB peg-outs of the block.
+        for (const CTxOut& txout : tx.vout) {
+            if (!txout.scriptPubKey.IsPayToMerkleRoot()) continue;
+            reason = "pq-output-premature";
+            return false;
+        }
+        return true;
+    }
     if (!params.IsPQActive(height)) return true;
     // MWEB: no peg-ins from PQHeight. Transactions in a block never carry MWEB data (the MWEB part is in the
     // extension block, checked by CheckPQBlockRules); a mempool transaction does, and must follow the same rules.
@@ -372,13 +383,15 @@ bool CheckPQTransactionRules(const CTransaction& tx, int height, const Consensus
  *  after that it is a rule violation of the committed block, so it is BLOCK_CONSENSUS. */
 bool CheckPQBlockRules(const CBlock& block, int height, const Consensus::Params& params, BlockValidationState& state, bool body_authenticated)
 {
-    if (!params.IsPQActive(height)) return true;
+    const bool guard{params.IsPQPreActivationGuard(height)};
+    if (!params.IsPQActive(height) && !guard) return true;
     std::string reason;
     for (const CTransactionRef& tx : block.vtx) {
         if (!CheckPQTransactionRules(*tx, height, params, reason)) {
             return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, reason, strprintf("transaction %s violates the post-quantum rules", tx->GetHash().ToString()));
         }
     }
+    if (guard) return true; // MWEB is not restricted before PQHeight
     if (!block.mweb_block.IsNull()) {
         const auto& mweb = block.mweb_block.m_block;
         const bool ec_off = params.IsPQECOff(height);
@@ -1070,10 +1083,8 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         const Consensus::Params& pq_params = m_active_chainstate.m_chainman.GetParams().GetConsensus();
         const int next_height = m_active_chainstate.m_chain.Height() + 1;
         std::string pq_reason;
-        if (!CheckPQTransactionRules(tx, next_height, pq_params, pq_reason)) {
-            // Not TX_CONSENSUS: a peer that is one block behind a stage boundary relays these honestly.
-            return state.Invalid(TxValidationResult::TX_RECENT_CONSENSUS_CHANGE, pq_reason);
-        }
+        // Checked first, so that a payment to P2MR below PQHeight gets the same answer in the guard window
+        // (where it would also fail pq-output-premature) as before it.
         if (!pq_params.IsPQActive(next_height)) {
             // Before activation a witness v2 output is spendable by anyone once mined: never relay one,
             // whether it is a transaction output or an MWEB peg-out destination.
@@ -1084,6 +1095,10 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
                 }
             }
             if (pays_p2mr) return state.Invalid(TxValidationResult::TX_PREMATURE_SPEND, "p2mr-not-active");
+        }
+        if (!CheckPQTransactionRules(tx, next_height, pq_params, pq_reason)) {
+            // Not TX_CONSENSUS: a peer that is one block behind a stage boundary relays these honestly.
+            return state.Invalid(TxValidationResult::TX_RECENT_CONSENSUS_CHANGE, pq_reason);
         }
     }
 
