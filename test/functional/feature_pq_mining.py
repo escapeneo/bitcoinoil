@@ -6,12 +6,20 @@
 
 - createauxblock refuses a P2MR payout address below PQHeight and a classical one from Phase A, judged by the
   height of the block it builds.
+- getauxblock pays the type of address the block being built needs. A locked wallet that could not pay new
+  post-quantum addresses is warned before PQHeight, and told what to do when it fails at PQHeight.
 
 Stages on this regtest chain: PQHeight 120, Phase A 125, EC switch-off 140.
 """
+import os
+import sys
+
 from test_framework.segwit_addr import encode_segwit_address
 from test_framework.test_framework import BitcoinOilTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'contrib', 'auxpow'))
+from activation_regtest import solve_aux  # noqa: E402
 
 PQ_HEIGHT = 120
 PHASE_A = 125
@@ -43,6 +51,7 @@ class PQMiningTest(BitcoinOilTestFramework):
         # Any P2MR address will do for createauxblock: it only needs the script.
         self.p2mr = encode_segwit_address("rbtco", 2, bytes(range(32)))
         self.test_createauxblock()
+        self.test_getauxblock()
 
     def test_createauxblock(self):
         node = self.nodes[0]
@@ -69,6 +78,60 @@ class PQMiningTest(BitcoinOilTestFramework):
         assert_raises_rpc_error(-5, "below the post-quantum activation height", node.createauxblock, self.p2mr)
         node.reconsiderblock(block)
         assert_equal(node.getblockcount(), PHASE_A - 1)
+
+    def mine_getauxblock(self, wallet):
+        """Merge-mine one block through getauxblock; return the scriptPubKey type of its coinbase payout."""
+        node = self.nodes[0]
+        work = wallet.getauxblock()
+        proof = solve_aux(work["hash"], int.from_bytes(bytes.fromhex(work["_target"]), "little"))
+        assert_equal(wallet.getauxblock(work["hash"], proof), True)
+        assert_equal(node.getbestblockhash(), work["hash"])
+        return node.getblock(work["hash"], 2)["tx"][0]["vout"][0]["scriptPubKey"]["type"]
+
+    def test_getauxblock(self):
+        node = self.nodes[0]
+        self.log.info("getauxblock before PQHeight: a locked wallet without post-quantum keys is warned")
+        tip = node.getblockcount()
+        old_111 = node.getblockhash(111)
+        node.invalidateblock(old_111)
+        assert_equal(node.getblockcount(), 110)
+        node.createwallet(wallet_name="pool", passphrase="pass")
+        pool = node.get_wallet_rpc("pool")
+        with node.assert_debug_log(["getauxblock: From block 120", "no post-quantum keys yet"]):
+            work = pool.getauxblock()
+        assert_equal(work["height"], 111)
+        assert "unlock" in work["warning"].lower() and "keypoolrefill" in work["warning"], work
+        assert "createauxblock" in work["warning"]
+        assert_equal(self.mine_getauxblock(pool), "witness_v0_keyhash")
+
+        self.log.info("keypoolrefill creates the post-quantum keys ahead of the upgrade; the warning goes away")
+        assert_raises_rpc_error(-13, "walletpassphrase", pool.keypoolrefill)
+        pool.walletpassphrase("pass", 600)
+        pool.keypoolrefill()
+        assert_equal(pool.getwalletinfo()["pq_keys"], True)
+        pool.walletlock()
+        assert "warning" not in pool.getauxblock()
+        assert_raises_rpc_error(-4, "not available before block", pool.getnewaddress, "", "p2mr")  # keys, no address
+
+        self.log.info("At PQHeight a locked wallet without post-quantum keys fails with what to do")
+        node.createwallet(wallet_name="pool2", passphrase="pass")
+        pool2 = node.get_wallet_rpc("pool2")
+        self.mine_to(PQ_HEIGHT - 1, self.legacy)
+        assert_raises_rpc_error(-12, "Unlock the wallet (walletpassphrase) and run keypoolrefill", pool2.getauxblock)
+        assert_raises_rpc_error(-12, "createauxblock and a fixed P2MR address", pool2.getauxblock)
+
+        self.log.info("The prepared locked wallet pays the first post-quantum block to a new P2MR address")
+        assert "warning" not in pool.getauxblock()
+        assert_equal(self.mine_getauxblock(pool), "witness_v2_p2mr")
+        assert_equal(self.mine_getauxblock(pool), "witness_v2_p2mr")
+
+        self.log.info("After a reorg below PQHeight the payout is classical again")
+        node.invalidateblock(node.getblockhash(PQ_HEIGHT - 1))  # the next block is below PQHeight again
+        assert_equal(self.mine_getauxblock(pool), "witness_v0_keyhash")
+
+        self.log.info("Back to the longer chain")
+        node.reconsiderblock(old_111)
+        assert_equal(node.getblockcount(), tip)
 
 
 if __name__ == '__main__':

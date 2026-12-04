@@ -3,7 +3,9 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <chainparams.h>
 #include <core_io.h>
+#include <logging.h>
 #include <key_io.h>
 #include <interfaces/chain.h>
 #include <rpc/server.h>
@@ -20,6 +22,7 @@
 #include <wallet/walletutil.h>
 
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -925,6 +928,12 @@ static std::map<const CWallet*, AuxblockDestination> g_getauxblock_destinations 
 static std::map<uint256, std::weak_ptr<CWallet>> g_getauxblock_jobs GUARDED_BY(g_getauxblock_mutex);
 /** Bound on remembered jobs; old ones only matter for address renewal.  */
 static constexpr size_t MAX_GETAUXBLOCK_JOBS{10000};
+/** BTCOIL-PQ-001: from CWallet::PQ_PREPARE_BLOCKS before PQHeight, getauxblock warns if the wallet could not
+ *  pay the reward to a new post-quantum address without being unlocked: it has no post-quantum keys, or
+ *  fewer than this many derived ahead while it is locked.  */
+static constexpr unsigned int PQ_AUXBLOCK_MIN_UNUSED{10};
+/** The last height for which the warning was logged (once per block, not per call).  */
+static int g_getauxblock_warned_height GUARDED_BY(g_getauxblock_mutex){-1};
 
 static RPCHelpMan getauxblock()
 {
@@ -949,6 +958,7 @@ static RPCHelpMan getauxblock()
                     {RPCResult::Type::NUM, "height", "height of the block"},
                     {RPCResult::Type::STR_HEX, "_target", "target in reversed byte order, deprecated"},
                     {RPCResult::Type::STR_HEX, "target", "same value as _target, for stratum servers that read this name"},
+                    {RPCResult::Type::STR, "warning", /*optional=*/true, "present near and after the post-quantum activation height if the wallet must be unlocked (or keypoolrefill run) to keep paying new post-quantum addresses"},
                 },
             },
             RPCResult{"with hash and auxpow",
@@ -979,35 +989,74 @@ static RPCHelpMan getauxblock()
         for (auto it = g_getauxblock_destinations.begin(); it != g_getauxblock_destinations.end();) {
             it = it->second.wallet.expired() ? g_getauxblock_destinations.erase(it) : std::next(it);
         }
-        CScript script_pub_key;
-        {
-            LOCK(pwallet->cs_wallet);
-            auto it = g_getauxblock_destinations.find(pwallet.get());
-            if (it != g_getauxblock_destinations.end()
-                && (it->second.wallet.lock() != pwallet || pwallet->IsMine(it->second.dest) == ISMINE_NO)) {
-                g_getauxblock_destinations.erase(it);
-                it = g_getauxblock_destinations.end();
-            }
-            // BTCOIL-PQ-001: a cached payout address must match the stage of the block being built. A classical
-            // one is invalid from Phase A; a P2MR one is anyone-can-spend if a reorg took the chain below PQHeight.
-            if (it != g_getauxblock_destinations.end()
-                && GetScriptForDestination(it->second.dest).IsPayToMerkleRoot() != pwallet->IsPQActive()) {
-                g_getauxblock_destinations.erase(it);
-                it = g_getauxblock_destinations.end();
-            }
-            if (it == g_getauxblock_destinations.end()) {
-                auto dest = pwallet->GetNewDestination(pwallet->m_default_address_type, "");
-                if (!dest) {
-                    throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, util::ErrorString(dest).original);
+        const Consensus::Params& consensus = Params().GetConsensus();
+        // BTCOIL-PQ-001: the payout type follows the height of the block that is built, taken from the chain and
+        // not from the wallet (which may lag it by a block). If the chain moves between choosing the payout and
+        // building the block, createauxblock refuses a payout of the wrong stage: choose again.
+        for (int attempt{0};; ++attempt) {
+            const int block_height{chain.getHeight().value_or(-1) + 1};
+            const bool pay_pq{consensus.IsPQActive(block_height)};
+            CScript script_pub_key;
+            {
+                LOCK(pwallet->cs_wallet);
+                auto it = g_getauxblock_destinations.find(pwallet.get());
+                if (it != g_getauxblock_destinations.end()
+                    && (it->second.wallet.lock() != pwallet || pwallet->IsMine(it->second.dest) == ISMINE_NO)) {
+                    g_getauxblock_destinations.erase(it);
+                    it = g_getauxblock_destinations.end();
                 }
-                it = g_getauxblock_destinations.emplace(pwallet.get(), AuxblockDestination{pwallet, *dest}).first;
+                // A cached payout address must match the stage of the block being built. A classical one is
+                // invalid from Phase A; a P2MR one is anyone-can-spend if a reorg took the chain below PQHeight.
+                if (it != g_getauxblock_destinations.end()
+                    && GetScriptForDestination(it->second.dest).IsPayToMerkleRoot() != pay_pq) {
+                    g_getauxblock_destinations.erase(it);
+                    it = g_getauxblock_destinations.end();
+                }
+                if (it == g_getauxblock_destinations.end()) {
+                    auto dest = pwallet->GetNewCoinbaseDestination(pwallet->m_default_address_type, block_height);
+                    if (!dest) {
+                        std::string error{util::ErrorString(dest).original};
+                        if (pay_pq) {
+                            error += strprintf(" From block %d getauxblock pays every block to a new post-quantum (P2MR) address of this wallet. "
+                                               "Unlock the wallet (walletpassphrase) and run keypoolrefill so that post-quantum addresses are derived ahead, "
+                                               "or mine with createauxblock and a fixed P2MR address.", consensus.PQHeight);
+                        }
+                        throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, error);
+                    }
+                    it = g_getauxblock_destinations.emplace(pwallet.get(), AuxblockDestination{pwallet, *dest}).first;
+                }
+                script_pub_key = GetScriptForDestination(it->second.dest);
             }
-            script_pub_key = GetScriptForDestination(it->second.dest);
+            UniValue job;
+            try {
+                job = chain.createAuxBlock(script_pub_key);
+            } catch (const UniValue& e) {
+                // The stage check of createauxblock (CheckPQCoinbaseScript): the chain moved past a boundary.
+                if (attempt < 2 && find_value(e, "code").isNum() && find_value(e, "code").getInt<int>() == RPC_INVALID_ADDRESS_OR_KEY) continue;
+                throw;
+            }
+            // Re-check against the block actually built before handing it out.
+            const int job_height{find_value(job, "height").getInt<int>()};
+            if (consensus.IsPQActive(job_height) != script_pub_key.IsPayToMerkleRoot()) {
+                if (attempt < 2) continue;
+                throw JSONRPCError(RPC_MISC_ERROR, "The chain moved across a post-quantum stage while the block was built: call getauxblock again");
+            }
+            if (consensus.PQHeight != std::numeric_limits<int>::max() && job_height >= consensus.PQHeight - CWallet::PQ_PREPARE_BLOCKS) {
+                if (const auto why = pwallet->PQAddressesNeedUnlock(PQ_AUXBLOCK_MIN_UNUSED)) {
+                    const std::string warning{strprintf("From block %d getauxblock pays every block to a new post-quantum (P2MR) address, but %s. "
+                                                        "Unlock the wallet (walletpassphrase) and run keypoolrefill, or mine with createauxblock and a fixed P2MR address.",
+                                                        consensus.PQHeight, why->original)};
+                    job.pushKV("warning", warning);
+                    if (g_getauxblock_warned_height != job_height) {
+                        g_getauxblock_warned_height = job_height;
+                        pwallet->WalletLogPrintf("getauxblock: %s\n", warning);
+                    }
+                }
+            }
+            if (g_getauxblock_jobs.size() >= MAX_GETAUXBLOCK_JOBS) g_getauxblock_jobs.clear();
+            g_getauxblock_jobs[uint256S(job["hash"].get_str())] = pwallet;
+            return job;
         }
-        UniValue job = chain.createAuxBlock(script_pub_key);
-        if (g_getauxblock_jobs.size() >= MAX_GETAUXBLOCK_JOBS) g_getauxblock_jobs.clear();
-        g_getauxblock_jobs[uint256S(job["hash"].get_str())] = pwallet;
-        return job;
     }
 
     const std::string& hash = request.params[0].get_str();

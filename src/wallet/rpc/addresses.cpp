@@ -329,7 +329,10 @@ RPCHelpMan addmultisigaddress()
 RPCHelpMan keypoolrefill()
 {
     return RPCHelpMan{"keypoolrefill",
-                "\nFills the keypool."+
+                "\nFills the keypool.\n"
+                "Post-quantum (P2MR) keys are derived ahead too. From " + strprintf("%d", CWallet::PQ_PREPARE_BLOCKS) + " blocks before the post-quantum\n"
+                "activation height, a wallet that has no post-quantum keys yet creates them, so that it can pay new P2MR\n"
+                "addresses (getauxblock) while locked after the upgrade."+
         HELP_REQUIRING_PASSPHRASE,
                 {
                     {"newsize", RPCArg::Type::NUM, RPCArg::DefaultHint{strprintf("%u, or as set by -keypool", DEFAULT_KEYPOOL_SIZE)}, "The new keypool size"},
@@ -359,6 +362,11 @@ RPCHelpMan keypoolrefill()
     }
 
     EnsureWalletIsUnlocked(*pwallet);
+    if (pwallet->IsPQPreparing() && !pwallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+        // BTCOIL-PQ-001: create the post-quantum keys ahead of the upgrade (no address is handed out).
+        auto pq = pwallet->GetOrCreatePQScriptPubKeyMan();
+        if (!pq) throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(pq).original);
+    }
     pwallet->TopUpKeyPool(kpSize);
 
     if (pwallet->GetKeyPoolSize() < kpSize) {

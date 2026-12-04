@@ -874,12 +874,27 @@ public:
     std::optional<bilingual_str> ImportPQSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change);
     //! True if the next block is at or after PQHeight: new receive and change addresses must be P2MR.
     bool IsPQActive() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! True if the post-quantum upgrade is scheduled and the next block is at most PQ_PREPARE_BLOCKS before
+    //! PQHeight (or after it): keypoolrefill creates the post-quantum keys, and getauxblock warns if a
+    //! locked wallet could not pay new P2MR addresses.
+    bool IsPQPreparing() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    static constexpr int PQ_PREPARE_BLOCKS{2016};
     //! True if the next block is at or after PQPhaseAHeight: every new output must be P2MR.
     bool IsPQPhaseA() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! True if the next block is at or after PQECOffHeight: only P2MR outputs can still be spent.
     bool IsPQECOff() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    //! A new post-quantum (P2MR) receiving address, at any height.
+    //! A new post-quantum (P2MR) receiving address. Refused until the next block is at or after PQHeight.
     util::Result<CTxDestination> GetNewPQDestination(const std::string label);
+    //! A new coinbase payout address for a block at block_height, which the caller takes from the chain:
+    //! P2MR from PQHeight, otherwise of the given classical type. It does not depend on the height the wallet
+    //! has processed, so a block template and its payout cannot disagree when the wallet lags the chain.
+    util::Result<CTxDestination> GetNewCoinbaseDestination(OutputType type, int block_height);
+    //! Why this wallet could not hand out a new P2MR receive address without being unlocked first (no
+    //! post-quantum keys yet, or fewer than min_unused derived ahead), or nullopt if it can.
+    std::optional<bilingual_str> PQAddressesNeedUnlock(unsigned int min_unused) const;
+    //! Helpers of the above: a new P2MR receive address (no stage check), and a new classical one.
+    util::Result<CTxDestination> NewPQDestination(const std::string& label) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    util::Result<CTxDestination> NewClassicalDestination(OutputType type, const std::string& label) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! Sign the wallet's P2MR inputs and check every input. Returns true if the transaction is complete.
     bool SignPQInputs(CMutableTransaction& tx, const std::map<AnyOutputID, AnyCoin>& coins, int sighash, std::map<int, bilingual_str>& input_errors) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! Check the outputs of a transaction this wallet is about to hand out against the post-quantum stage

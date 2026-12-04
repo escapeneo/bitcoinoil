@@ -74,6 +74,8 @@ public:
     bool CanGetAddresses(const KeyPurpose purpose) const override;
     bool HavePrivateKeys() const override { return IsSetUp(); }
     unsigned int GetKeyPoolSize() const override;
+    //! Keys derived ahead of the next index of one account (addresses it can hand out while locked).
+    unsigned int GetUnusedKeys(uint32_t account) const;
     std::unique_ptr<SigningProvider> GetSolvingProvider(const GenericAddress& dest_addr) const override;
     bool CanProvide(const GenericAddress& dest_addr, SignatureData& sigdata) override;
     //! P2MR inputs of a PSBT are signed in PSBTFiller::SignScriptInputs, which sees the previous output of

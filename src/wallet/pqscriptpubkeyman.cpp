@@ -419,6 +419,15 @@ unsigned int PQScriptPubKeyMan::GetKeyPoolSize() const
     return n;
 }
 
+unsigned int PQScriptPubKeyMan::GetUnusedKeys(uint32_t account) const
+{
+    LOCK(cs_pq);
+    if (account > ACCOUNT_CHANGE) return 0;
+    unsigned int n{0};
+    for (auto it = m_keys.lower_bound({account, m_next[account]}); it != m_keys.end() && it->first.first == account; ++it) ++n;
+    return n;
+}
+
 uint32_t PQScriptPubKeyMan::GetNextIndex(uint32_t account) const
 {
     LOCK(cs_pq);

@@ -3347,6 +3347,14 @@ bool CWallet::IsPQPhaseA() const
     return Params().GetConsensus().IsPQPhaseA(m_last_block_processed_height + 1);
 }
 
+bool CWallet::IsPQPreparing() const
+{
+    AssertLockHeld(cs_wallet);
+    const int pq_height{Params().GetConsensus().PQHeight};
+    if (pq_height == std::numeric_limits<int>::max() || m_last_block_processed_height < 0) return false;
+    return m_last_block_processed_height + 1 >= pq_height - PQ_PREPARE_BLOCKS;
+}
+
 bool CWallet::IsPQECOff() const
 {
     AssertLockHeld(cs_wallet);
@@ -3367,11 +3375,54 @@ util::Result<CTxDestination> CWallet::GetNewPQDestination(const std::string labe
         return util::Error{strprintf(_("Post-quantum (P2MR) addresses are not available before block %d, where the post-quantum upgrade activates (the next block is %d). Coins sent to one earlier would not be protected. Use a classical address until then."),
                                      pq_height, m_last_block_processed_height + 1)};
     }
+    return NewPQDestination(label);
+}
+
+util::Result<CTxDestination> CWallet::NewPQDestination(const std::string& label)
+{
+    AssertLockHeld(cs_wallet);
     auto pq = GetOrCreatePQScriptPubKeyMan();
     if (!pq) return util::Error{util::ErrorString(pq)};
     auto op_dest = (*pq)->GetNewDestination(OutputType::UNKNOWN);
     if (op_dest) SetAddressBook(*op_dest, label, AddressPurpose::RECEIVE);
     return op_dest;
+}
+
+util::Result<CTxDestination> CWallet::NewClassicalDestination(const OutputType type, const std::string& label)
+{
+    AssertLockHeld(cs_wallet);
+    auto spk_man = GetScriptPubKeyMan(type, /*internal=*/false);
+    if (!spk_man) {
+        return util::Error{strprintf(_("Error: No %s addresses available."), FormatOutputType(type))};
+    }
+
+    auto op_dest = spk_man->GetNewDestination(type);
+    if (op_dest) {
+        SetAddressBook(*op_dest, label, AddressPurpose::RECEIVE);
+    }
+
+    return op_dest;
+}
+
+util::Result<CTxDestination> CWallet::GetNewCoinbaseDestination(const OutputType type, const int block_height)
+{
+    LOCK(cs_wallet);
+    if (Params().GetConsensus().IsPQActive(block_height)) return NewPQDestination("");
+    return NewClassicalDestination(type, "");
+}
+
+std::optional<bilingual_str> CWallet::PQAddressesNeedUnlock(const unsigned int min_unused) const
+{
+    LOCK(cs_wallet);
+    if (!IsLocked()) return std::nullopt;
+    const PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
+    if (!pq || !pq->IsSetUp()) {
+        return _("this wallet has no post-quantum keys yet and is locked, so it cannot create them");
+    }
+    if (pq->GetUnusedKeys(PQScriptPubKeyMan::ACCOUNT_RECEIVE) < min_unused) {
+        return strprintf(_("this wallet is locked and has only %u post-quantum addresses derived ahead"), pq->GetUnusedKeys(PQScriptPubKeyMan::ACCOUNT_RECEIVE));
+    }
+    return std::nullopt;
 }
 
 std::optional<bilingual_str> CWallet::CheckPQOutputRules(const CMutableTransaction& tx) const
@@ -3470,19 +3521,9 @@ util::Result<CTxDestination> CWallet::GetNewDestination(const OutputType type, c
     LOCK(cs_wallet);
     if (type != OutputType::MWEB && IsPQActive()) {
         // BTCOIL-PQ-001: from PQHeight every new receive address is post-quantum (P2MR).
-        return GetNewPQDestination(label);
+        return NewPQDestination(label);
     }
-    auto spk_man = GetScriptPubKeyMan(type, /*internal=*/false);
-    if (!spk_man) {
-        return util::Error{strprintf(_("Error: No %s addresses available."), FormatOutputType(type))};
-    }
-
-    auto op_dest = spk_man->GetNewDestination(type);
-    if (op_dest) {
-        SetAddressBook(*op_dest, label, AddressPurpose::RECEIVE);
-    }
-
-    return op_dest;
+    return NewClassicalDestination(type, label);
 }
 
 util::Result<CTxDestination> CWallet::GetNewChangeDestination(const OutputType type)
