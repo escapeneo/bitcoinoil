@@ -6,6 +6,7 @@
 
 #include <coins.h>
 #include <key.h>
+#include <policy/feerate.h>
 #include <policy/policy.h>
 #include <primitives/transaction.h>
 #include <pubkey.h>
@@ -340,6 +341,28 @@ BOOST_AUTO_TEST_CASE(no_ec_flag)
     }
     // The MWEB HogAddr (witness v8) stays spendable: the HogEx rolls it forward under the MWEB rules.
     BOOST_CHECK(VerifyScript(CScript(), CScript() << OP_8 << key32, &none, flags & ~SCRIPT_VERIFY_CLEANSTACK, BaseSignatureChecker(), &err));
+}
+
+BOOST_AUTO_TEST_CASE(p2mr_dust_threshold)
+{
+    // The dust threshold of a P2MR output counts the real size of its spend: 41 + 7928 / 4 = 2023 vbytes for
+    // the input, plus the 43-byte output itself.
+    const p2mr::SingleKeyOutput out = p2mr::BuildSingleKeyOutput(slhdsa::PublicKey{});
+    const CTxOut txout{1, out.script_pubkey};
+    BOOST_CHECK_EQUAL(GetSerializeSize(txout), 43U);
+    const CFeeRate rate{DUST_RELAY_TX_FEE};
+    BOOST_CHECK_EQUAL(GetDustThreshold(txout, rate), rate.GetFee(43 + 2023, 0));
+    BOOST_CHECK_EQUAL(GetDustThreshold(txout, rate), 6198);
+
+    // The witness of a real spend has exactly the size the threshold assumes.
+    CMutableTransaction tx;
+    tx.vin.emplace_back(COutPoint{uint256::ONE, 0});
+    tx.vin[0].scriptWitness.stack = {std::vector<unsigned char>(slhdsa::SIGNATURE_SIZE), out.leaf, out.control};
+    BOOST_CHECK_EQUAL(GetSerializeSize(tx.vin[0].scriptWitness.stack), p2mr::SINGLE_KEY_WITNESS_SIZE);
+
+    // Other witness programs keep the P2WPKH-based threshold.
+    const CTxOut p2wpkh{1, CScript() << OP_0 << std::vector<unsigned char>(20, 1)};
+    BOOST_CHECK_EQUAL(GetDustThreshold(p2wpkh, rate), 294);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

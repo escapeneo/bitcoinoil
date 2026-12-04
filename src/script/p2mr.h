@@ -31,6 +31,12 @@ struct SingleKeyOutput {
     uint256 leaf_hash;                  //!< tapleaf hash of `leaf` (leaf version 0xc2)
 };
 
+/** Serialized witness size of a single-key spend: item count, signature, leaf (0x01 || pubkey), control
+ *  block (control byte || 32-byte hash), each item with its compact-size length. 7928 bytes, so a spending
+ *  input is 41 + 7928 / 4 = 2023 vbytes. */
+static constexpr size_t SINGLE_KEY_WITNESS_SIZE{1 + (3 + slhdsa::SIGNATURE_SIZE) + (1 + 1 + slhdsa::PUBLIC_KEY_SIZE) + (1 + 1 + 32)};
+static_assert(SINGLE_KEY_WITNESS_SIZE == 7928);
+
 /** Build the single-key output for a public key. */
 SingleKeyOutput BuildSingleKeyOutput(const slhdsa::PublicKey& pubkey);
 

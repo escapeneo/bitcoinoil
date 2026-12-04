@@ -15,6 +15,7 @@
 #include <policy/feerate.h>
 #include <primitives/transaction.h>
 #include <script/interpreter.h>
+#include <script/p2mr.h>
 #include <script/script.h>
 #include <script/standard.h>
 #include <serialize.h>
@@ -52,7 +53,12 @@ CAmount GetDustThreshold(const CTxOut& txout, const CFeeRate& dustRelayFeeIn)
     // satisfaction is lower (a single BIP340 signature) but this computation was
     // kept to not further reduce the dust level.
     // See discussion in https://github.com/bitcoinoil/bitcoinoil/pull/22779 for details.
-    if (txout.scriptPubKey.IsWitnessProgram(witnessversion, witnessprogram)) {
+    if (txout.scriptPubKey.IsPayToMerkleRoot()) {
+        // BTCOIL-PQ-001: a P2MR output is spent with an SLH-DSA signature, so the input is far larger than
+        // a P2WPKH one: outpoint, empty scriptSig, sequence, and the witness with the 75% discount (about
+        // 2023 vbytes). Policy only: an output below this costs more in fees to spend than it is worth.
+        nSize += 32 + 4 + 1 + 4 + (p2mr::SINGLE_KEY_WITNESS_SIZE + WITNESS_SCALE_FACTOR - 1) / WITNESS_SCALE_FACTOR;
+    } else if (txout.scriptPubKey.IsWitnessProgram(witnessversion, witnessprogram)) {
         // sum the sizes of the parts of a transaction input
         // with 75% segwit discount applied to the script size.
         nSize += (32 + 4 + 1 + (107 / WITNESS_SCALE_FACTOR) + 4);
