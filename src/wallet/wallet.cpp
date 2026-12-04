@@ -3475,7 +3475,9 @@ void CWallet::MaybeSetupDerivedPQKeys()
     const PQScriptPubKeyMan* existing = GetPQScriptPubKeyMan();
     if (existing && existing->HasAnyState()) return;
     if (IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS) || IsLocked()) return;
-    if (!IsPQActive() && !IsPQPreparing()) return;
+    // Only once the upgrade is active: before it the wallet hands out no P2MR address, so no coin can be on one,
+    // and the keys derived later from the same master are the same keys.
+    if (!IsPQActive()) return;
     if (!GetPQMasterKey(/*material=*/false)) return;
     auto pq = GetOrCreatePQScriptPubKeyMan();
     if (!pq) WalletLogPrintf("Could not create the post-quantum keys from the imported master key: %s\n", util::ErrorString(pq).original);
