@@ -1351,9 +1351,13 @@ bool MemPoolAccept::PolicyScriptChecks(const ATMPArgs& args, Workspace& ws)
             // Only the witness is missing, so the transaction itself may be fine.
             state.Invalid(TxValidationResult::TX_WITNESS_STRIPPED,
                     state.GetRejectReason(), state.GetDebugMessage());
-        } else if (scriptVerifyFlags & SCRIPT_VERIFY_NO_EC) {
+        } else if ((scriptVerifyFlags & SCRIPT_VERIFY_NO_EC) && state.GetResult() == TxValidationResult::TX_CONSENSUS &&
+                   (state.GetRejectReason() == strprintf("mandatory-script-verify-flag-failed (%s)", ScriptErrorString(SCRIPT_ERR_EC_DISABLED)) ||
+                    state.GetRejectReason() == strprintf("mandatory-script-verify-flag-failed (%s)", ScriptErrorString(SCRIPT_ERR_PQ_REQUIRED)))) {
             // BTCOIL-PQ-001: classical spends are invalid after the EC switch-off, but wallets and peers
-            // that have not caught up relay them honestly. Do not treat the sender as misbehaving.
+            // that have not caught up relay them honestly. Do not treat the sender as misbehaving. Only the
+            // two errors of the switch-off are excused: any other script failure (a bad post-quantum
+            // signature, for example) keeps its usual result, so a peer that sends one is still penalised.
             const std::string reject_reason{state.GetRejectReason()};
             const std::string debug_message{state.GetDebugMessage()};
             state = TxValidationState{};

@@ -160,6 +160,11 @@ struct PQChainSetup : public TestingSetup {
         const MempoolAcceptResult res = m_node.chainman->ProcessTransaction(MakeTransactionRef(tx));
         return res.m_result_type == MempoolAcceptResult::ResultType::VALID ? "" : res.m_state.GetRejectReason();
     }
+    TxValidationResult MempoolResult(const CMutableTransaction& tx)
+    {
+        LOCK(::cs_main);
+        return m_node.chainman->ProcessTransaction(MakeTransactionRef(tx)).m_state.GetResult();
+    }
     UniValue CallRPC(const std::string& args)
     {
         std::vector<std::string> v{SplitString(args, ' ')};
@@ -232,6 +237,12 @@ void PQChainSetup::RunStages()
     // --- EC off = 106: ECDSA spends are invalid, frozen coins stay in the UTXO set.
     const CMutableTransaction late = SpendP2PK(cb(3), cbv(3), p2mr);
     BOOST_CHECK_EQUAL(MempoolReject(late), "mandatory-script-verify-flag-failed (secp256k1 signatures are disabled (post-quantum upgrade); output is frozen)");
+    // A peer relaying it has not caught up with the switch-off: it is not penalised (RECENT_CONSENSUS_CHANGE).
+    BOOST_CHECK(MempoolResult(late) == TxValidationResult::TX_RECENT_CONSENSUS_CHANGE);
+    // Any other script failure keeps its usual result. A bad post-quantum signature is reported as for any
+    // witness program (non-mandatory, as in Bitcoin Core); it is not turned into RECENT_CONSENSUS_CHANGE.
+    BOOST_CHECK_EQUAL(MempoolReject(SpendP2MR(p2mr_out_1, p2mr_val_1, p2mr, /*corrupt=*/true)), "non-mandatory-script-verify-flag (Invalid post-quantum signature)");
+    BOOST_CHECK(MempoolResult(SpendP2MR(p2mr_out_1, p2mr_val_1, p2mr, /*corrupt=*/true)) == TxValidationResult::TX_NOT_STANDARD);
     BOOST_CHECK(!Mine({late}, p2mr));
     BOOST_CHECK_EQUAL(Height(), 105);
     {
