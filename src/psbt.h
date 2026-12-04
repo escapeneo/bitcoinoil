@@ -2415,6 +2415,10 @@ void UpdatePSBTOutput(const SigningProvider& provider, PartiallySignedTransactio
  */
 util::Result<CMutableTransaction> FinalizePSBT(PartiallySignedTransaction& psbtx);
 
+/** BTCOIL-PQ-001: whether a (non-MWEB) input of the PSBT spends a known output that is not P2MR. From the
+ *  post-quantum switch-off height such a transaction is invalid, however it is signed. */
+bool PSBTSpendsClassicalOutput(const PartiallySignedTransaction& psbtx);
+
 /**
  * Combines PSBTs with the same underlying transaction, resulting in a single PSBT with all partial signatures from each input.
  *

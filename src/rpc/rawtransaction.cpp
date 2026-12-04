@@ -1852,7 +1852,8 @@ static RPCHelpMan finalizepsbt()
                     {
                         {RPCResult::Type::STR, "psbt", /*optional=*/true, "The base64-encoded partially signed transaction if not extracted"},
                         {RPCResult::Type::STR_HEX, "hex", /*optional=*/true, "The hex-encoded network transaction if extracted"},
-                        {RPCResult::Type::BOOL, "complete", "If the transaction has a complete set of signatures"},
+                        {RPCResult::Type::BOOL, "complete", "If the transaction has a complete set of signatures, and is valid under the post-quantum stage of the next block"},
+                        {RPCResult::Type::STR, "error", /*optional=*/true, "Why a fully signed transaction is not complete (it spends a classical output after the post-quantum switch-off)"},
                     }
                 },
                 RPCExamples{
@@ -1873,6 +1874,15 @@ static RPCHelpMan finalizepsbt()
     bool complete = finalize_result.has_value();
 
     UniValue result(UniValue::VOBJ);
+    // BTCOIL-PQ-001: from the switch-off height a classical input makes the transaction invalid, signed or not.
+    if (complete && PSBTSpendsClassicalOutput(psbtx)) {
+        const ChainstateManager& chainman = EnsureAnyChainman(request.context);
+        const int next_height{WITH_LOCK(cs_main, return chainman.ActiveChain().Height()) + 1};
+        if (chainman.GetConsensus().IsPQECOff(next_height)) {
+            complete = false;
+            result.pushKV("error", "The transaction spends a classical (non-P2MR) output: classical outputs are frozen from the post-quantum switch-off");
+        }
+    }
     CDataStream ssTx(SER_NETWORK, PROTOCOL_VERSION);
     std::string result_str;
 

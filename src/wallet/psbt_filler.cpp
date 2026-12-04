@@ -164,6 +164,11 @@ TransactionError PSBTFiller::Fill(PartiallySignedTransaction& psbtx, bool& compl
 
     // Complete if every input is now signed
     complete = psbtx.IsComplete();
+    // BTCOIL-PQ-001: from the switch-off height a classical input makes the transaction invalid, signed or not.
+    if (complete && m_wallet.IsPQECOff() && PSBTSpendsClassicalOutput(psbtx)) {
+        m_wallet.WalletLogPrintf("FillPSBT: the transaction spends a classical (non-P2MR) output, which is frozen from the post-quantum switch-off: not complete\n");
+        complete = false;
+    }
 
     return TransactionError::OK;
 }

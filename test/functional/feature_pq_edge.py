@@ -186,6 +186,24 @@ class PQEdgeTest(BitcoinOilTestFramework):
         self.mine(node, 1, mining)
         assert_equal(node.gettransaction(final)["confirmations"], 1)
 
+        self.log.info("After the switch-off a PSBT that spends a classical output is never complete")
+        frozen = [u for u in node.listunspent() if not self.is_p2mr(node, u["txid"], u["vout"])][0]
+        psbt = node.createpsbt([{"txid": frozen["txid"], "vout": frozen["vout"]}], [{pq: frozen["amount"] - RAW_FEE}])
+        processed = node.walletprocesspsbt(psbt)
+        assert_equal(processed["complete"], False)
+        finalized = node.finalizepsbt(processed["psbt"])
+        assert_equal(finalized["complete"], False)
+        assert "frozen" in finalized["error"]
+        pq_coin = [u for u in node.listunspent() if self.is_p2mr(node, u["txid"], u["vout"])][0]
+        psbt = node.createpsbt([{"txid": pq_coin["txid"], "vout": pq_coin["vout"]}], [{pq: pq_coin["amount"] - RAW_FEE}])
+        processed = node.walletprocesspsbt(psbt)
+        assert_equal(processed["complete"], True)
+        finalized = node.finalizepsbt(processed["psbt"])
+        assert_equal(finalized["complete"], True)
+        assert "error" not in finalized
+        node.sendrawtransaction(finalized["hex"])
+        self.mine(node, 1, mining)
+
         self.wallets_without_private_keys(node, pq)
         self.locked_wallet_rescan_flag(node, pq)
         if self.is_sqlite_compiled() and self.options.descriptors:

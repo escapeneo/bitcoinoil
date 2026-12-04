@@ -965,3 +965,13 @@ void PartiallySignedTransaction::SetupFromTx(const CMutableTransaction& tx)
         psbt_kernel.sig = mweb_kernel.signature;
     }
 }
+
+bool PSBTSpendsClassicalOutput(const PartiallySignedTransaction& psbtx)
+{
+    for (const PSBTInput& input : psbtx.inputs) {
+        if (input.IsMWEB()) continue;
+        CTxOut utxo;
+        if (input.GetUTXO(utxo) && !utxo.scriptPubKey.IsPayToMerkleRoot()) return true;
+    }
+    return false;
+}
