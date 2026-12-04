@@ -641,6 +641,8 @@ public:
 
     /** Number of pre-generated keys/scripts by each spkm (part of the look-ahead process, used to detect payments) */
     int64_t m_keypool_size{DEFAULT_KEYPOOL_SIZE};
+    //! BTCOIL-PQ-001: post-quantum keys kept derived ahead of the next index, per account (-pqkeypool).
+    uint32_t m_pq_lookahead{100};
 
     /** Notify external script when a wallet transaction comes in or is updated (handled by -walletnotify) */
     std::string m_notify_tx_changed_script;

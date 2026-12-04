@@ -9,6 +9,7 @@
 #include <script/p2mr.h>
 #include <wallet/scriptpubkeyman.h>
 
+#include <algorithm>
 #include <map>
 #include <optional>
 #include <string>
@@ -29,12 +30,13 @@ namespace wallet {
 class PQScriptPubKeyMan : public ScriptPubKeyMan
 {
 public:
-    //! Number of unused keys kept derived ahead of the next index, per account.
-    static constexpr uint32_t LOOKAHEAD = 20;
+    //! Default number of unused keys kept derived ahead of the next index, per account (-pqkeypool). Key
+    //! generation costs about 56 ms per key, so keys are derived in parallel (see DerivePubKeys).
+    static constexpr uint32_t DEFAULT_LOOKAHEAD = 100;
     static constexpr uint32_t ACCOUNT_RECEIVE = 0;
     static constexpr uint32_t ACCOUNT_CHANGE = 1;
 
-    explicit PQScriptPubKeyMan(WalletStorage& storage) : ScriptPubKeyMan(storage) {}
+    PQScriptPubKeyMan(WalletStorage& storage, uint32_t lookahead) : ScriptPubKeyMan(storage), m_lookahead(std::max<uint32_t>(lookahead, 1)) {}
 
     //! The id under which the (single) manager is registered in the wallet.
     static uint256 ManagerID();
@@ -54,7 +56,13 @@ public:
     isminetype IsMine(const GenericAddress& script) const override;
     bool CheckDecryptionKey(const CKeyingMaterial& master_key, bool accept_no_keys = false) override;
     bool Encrypt(const CKeyingMaterial& master_key, WalletBatch* batch) override;
+    //! Derive keys up to `size` (or the lookahead if 0) past the next index of each account. Needs the
+    //! secret: fails while the wallet is locked.
     bool TopUp(unsigned int size = 0) override;
+    //! Number of unused keys kept ahead of each account's next index.
+    uint32_t GetLookahead() const { return m_lookahead; }
+    //! True if keys could not be derived ahead because the wallet was locked (so a rescan may miss coins).
+    bool TopUpBlockedByLock() const;
     std::vector<WalletDestination> MarkUnusedAddresses(const GenericAddress& script) override;
     bool CanGetAddresses(const KeyPurpose purpose) const override;
     bool HavePrivateKeys() const override { return IsSetUp(); }
@@ -87,7 +95,9 @@ public:
     bool LoadNextIndex(uint32_t account, uint32_t next);
 
 private:
+    const uint32_t m_lookahead;
     mutable RecursiveMutex cs_pq;
+    bool m_topup_blocked_by_lock GUARDED_BY(cs_pq){false};
     CKeyingMaterial m_secret GUARDED_BY(cs_pq);                    //!< plaintext secret (unencrypted wallets)
     std::vector<unsigned char> m_crypted_secret GUARDED_BY(cs_pq); //!< encrypted secret (encrypted wallets)
     slhdsa::PublicKey m_check_pubkey GUARDED_BY(cs_pq){};          //!< public key of (0, 0): identifies the secret

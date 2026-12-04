@@ -560,6 +560,14 @@ std::shared_ptr<CWallet> RestoreWallet(WalletContext& context, const fs::path& b
     return wallet;
 }
 
+/** BTCOIL-PQ-001: post-quantum keys derived ahead of the last used one, per account (-pqkeypool). Not -keypool:
+ *  its default of 1000 would mean 2,000 SLH-DSA key generations (about 2 minutes of CPU) per wallet. */
+static uint32_t GetPQLookaheadArg(const ArgsManager& args)
+{
+    const int64_t n = args.GetIntArg("-pqkeypool", PQScriptPubKeyMan::DEFAULT_LOOKAHEAD);
+    return static_cast<uint32_t>(std::clamp<int64_t>(n, 1, 100000));
+}
+
 CWallet::CWallet(interfaces::Chain* chain, const std::string& name, std::unique_ptr<WalletDatabase> database)
     : m_chain(chain),
       m_name(name),
@@ -568,6 +576,7 @@ CWallet::CWallet(interfaces::Chain* chain, const std::string& name, std::unique_
     // Wallets built directly (unit tests) take the keypool size from the global
     // arguments; CWallet::Create() overrides it from the wallet context.
     m_keypool_size = std::max(gArgs.GetIntArg("-keypool", DEFAULT_KEYPOOL_SIZE), int64_t{1});
+    m_pq_lookahead = GetPQLookaheadArg(gArgs);
     mweb_wallet = std::make_shared<MWEB::Wallet>(this);
 }
 
@@ -3261,7 +3270,7 @@ bool CWallet::TopUpKeyPool(unsigned int kpSize)
     }
     // The post-quantum manager is not an "active" manager of any address type. It can only derive (and
     // verify) keys while the wallet is unlocked, so this is its chance; failure while locked is expected.
-    if (PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan()) pq->TopUp();
+    if (PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan()) pq->TopUp(kpSize);
     return res;
 }
 
@@ -3274,7 +3283,7 @@ PQScriptPubKeyMan* CWallet::GetPQScriptPubKeyMan() const
 PQScriptPubKeyMan& CWallet::LoadPQScriptPubKeyMan()
 {
     if (PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan()) return *pq;
-    auto manager = std::make_unique<PQScriptPubKeyMan>(*this);
+    auto manager = std::make_unique<PQScriptPubKeyMan>(*this, m_pq_lookahead);
     PQScriptPubKeyMan& ref = *manager;
     m_spk_managers[PQScriptPubKeyMan::ManagerID()] = std::move(manager);
     return ref;
@@ -3828,6 +3837,7 @@ std::shared_ptr<CWallet> CWallet::Create(WalletContext& context, const std::stri
     // should be possible to use std::allocate_shared.
     std::shared_ptr<CWallet> walletInstance(new CWallet(chain, name, std::move(database)), ReleaseWallet);
     walletInstance->m_keypool_size = std::max(args.GetIntArg("-keypool", DEFAULT_KEYPOOL_SIZE), int64_t{1});
+    walletInstance->m_pq_lookahead = GetPQLookaheadArg(args);
     walletInstance->m_notify_tx_changed_script = args.GetArg("-walletnotify", "");
 
     // Load wallet

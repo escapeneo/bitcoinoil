@@ -1952,6 +1952,12 @@ RPCHelpMan restorewallet()
 
     HandleWalletError(wallet, status, error);
 
+    // BTCOIL-PQ-001: post-quantum keys are only derived ahead (and so found by the rescan) while the secret can
+    // be read. An encrypted wallet is locked while it is restored.
+    if (const PQScriptPubKeyMan* pq = WITH_LOCK(wallet->cs_wallet, return wallet->GetPQScriptPubKeyMan()); pq && pq->IsSetUp() && (wallet->IsLocked() || pq->TopUpBlockedByLock())) {
+        warnings.push_back(strprintf(_("This wallet is locked, so no post-quantum keys beyond the %u after the last used one in the backup could be derived during the rescan. Coins sent to later post-quantum addresses may be missing: unlock the wallet and run rescanblockchain."), pq->GetLookahead()));
+    }
+
     UniValue obj(UniValue::VOBJ);
     obj.pushKV("name", wallet->GetName());
     if (wallet->chain().rpcEnableDeprecated("walletwarningfield")) {

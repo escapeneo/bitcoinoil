@@ -15,7 +15,9 @@
 #include <wallet/walletdb.h>
 
 #include <algorithm>
+#include <atomic>
 #include <limits>
+#include <thread>
 
 namespace wallet {
 
@@ -27,6 +29,43 @@ slhdsa::PublicKey ToPubKey(const std::vector<unsigned char>& v)
     slhdsa::PublicKey pk{};
     std::copy(v.begin(), v.end(), pk.begin());
     return pk;
+}
+
+using KeyId = std::pair<uint32_t, uint32_t>;
+
+/** Derive the public keys of `ids`. SLH-DSA key generation costs about 56 ms per key, so a lookahead of 100
+ *  keys per account would take over 10 s on one core: use up to 8 threads. p2mr::DeriveKey is a pure function
+ *  of its arguments. Returns false if any derivation failed. */
+bool DerivePubKeys(const CKeyingMaterial& secret, const std::vector<KeyId>& ids, std::vector<slhdsa::PublicKey>& out)
+{
+    out.assign(ids.size(), slhdsa::PublicKey{});
+    if (ids.empty()) return true;
+    std::atomic<bool> ok{true};
+    const size_t workers = std::min<size_t>(std::clamp<unsigned>(std::thread::hardware_concurrency(), 1, 8), (ids.size() + 3) / 4);
+    auto work = [&](size_t first, size_t step) {
+        for (size_t i = first; i < ids.size(); i += step) {
+            slhdsa::SecretKey sk;
+            slhdsa::PublicKey pk;
+            if (!p2mr::DeriveKey(secret, ids[i].first, ids[i].second, sk, pk)) ok = false;
+            memory_cleanse(sk.data(), sk.size());
+            out[i] = pk;
+        }
+    };
+    std::vector<std::thread> threads;
+    size_t started{1};
+    for (size_t w = 1; w < workers; ++w) {
+        try {
+            threads.emplace_back(work, w, workers);
+            ++started;
+        } catch (const std::system_error&) {
+            break; // no more threads available: the remaining indexes are derived below
+        }
+    }
+    work(0, workers);
+    for (auto& t : threads) t.join();
+    // Indexes assigned to workers that could not be started.
+    for (size_t w = started; w < workers; ++w) work(w, workers);
+    return ok;
 }
 } // namespace
 
@@ -97,18 +136,15 @@ bool PQScriptPubKeyMan::SetupGeneration(bool)
 
     CKeyingMaterial secret(SECRET_SIZE);
     GetStrongRandBytes(secret);
-    slhdsa::PublicKey check;
-    std::vector<std::pair<std::pair<uint32_t, uint32_t>, slhdsa::PublicKey>> keys;
+    std::vector<KeyId> ids;
     for (uint32_t account : {ACCOUNT_RECEIVE, ACCOUNT_CHANGE}) {
-        for (uint32_t index = 0; index < LOOKAHEAD; ++index) {
-            slhdsa::SecretKey sk;
-            slhdsa::PublicKey pk;
-            if (!p2mr::DeriveKey(secret, account, index, sk, pk)) return false;
-            memory_cleanse(sk.data(), sk.size());
-            if (account == ACCOUNT_RECEIVE && index == 0) check = pk;
-            keys.emplace_back(std::make_pair(account, index), pk);
-        }
+        for (uint32_t index = 0; index < m_lookahead; ++index) ids.emplace_back(account, index);
     }
+    std::vector<slhdsa::PublicKey> pubkeys;
+    if (!DerivePubKeys(secret, ids, pubkeys)) return false;
+    const slhdsa::PublicKey check = pubkeys.front(); // (ACCOUNT_RECEIVE, 0)
+    std::vector<std::pair<KeyId, slhdsa::PublicKey>> keys;
+    for (size_t i = 0; i < ids.size(); ++i) keys.emplace_back(ids[i], pubkeys[i]);
     const uint256 iv = Hash(check);
     std::vector<unsigned char> crypted;
     if (m_storage.HasEncryptionKeys() && !EncryptSecret(m_storage.GetEncryptionKey(), secret, iv, crypted)) return false;
@@ -152,44 +188,67 @@ bool PQScriptPubKeyMan::VerifyUnissuedKeys(const CKeyingMaterial& secret, Wallet
         LogPrintf("ERROR: the post-quantum secret does not match its check key. The wallet file may be corrupt.\n");
         return false;
     }
-    for (auto it = m_keys.begin(); it != m_keys.end(); ++it) {
-        const auto [account, index] = it->first;
-        if (index < m_next[account]) continue; // handed out already: leave as recorded
-        if (!p2mr::DeriveKey(secret, account, index, sk, pk)) return false;
-        memory_cleanse(sk.data(), sk.size());
-        if (pk == it->second) continue;
+    std::vector<KeyId> unissued;
+    for (const auto& [id, stored] : m_keys) {
+        if (id.second >= m_next[id.first]) unissued.push_back(id); // handed out already: leave as recorded
+    }
+    std::vector<slhdsa::PublicKey> derived;
+    if (!DerivePubKeys(secret, unissued, derived)) return false;
+    for (size_t i = 0; i < unissued.size(); ++i) {
+        const auto [account, index] = unissued[i];
+        slhdsa::PublicKey& stored = m_keys.at(unissued[i]);
+        if (derived[i] == stored) continue;
         LogPrintf("ERROR: stored post-quantum public key %u/%u was corrupt and has been replaced.\n", account, index);
-        m_scripts.erase(p2mr::BuildSingleKeyOutput(it->second).script_pubkey);
-        if (!batch.WritePQKey(account, index, std::vector<unsigned char>(pk.begin(), pk.end()))) return false;
-        it->second = pk;
-        m_scripts[p2mr::BuildSingleKeyOutput(pk).script_pubkey] = {account, index};
+        m_scripts.erase(p2mr::BuildSingleKeyOutput(stored).script_pubkey);
+        if (!batch.WritePQKey(account, index, std::vector<unsigned char>(derived[i].begin(), derived[i].end()))) return false;
+        stored = derived[i];
+        m_scripts[p2mr::BuildSingleKeyOutput(derived[i]).script_pubkey] = {account, index};
     }
     m_unissued_keys_verified = true;
     return true;
 }
 
-bool PQScriptPubKeyMan::TopUp(unsigned int)
+bool PQScriptPubKeyMan::TopUp(unsigned int size)
 {
     LOCK(cs_pq);
     if (!IsSetUp()) return false;
-    CKeyingMaterial secret;
-    if (!GetSecret(secret)) return false; // locked: cannot verify or derive keys now
-    WalletBatch batch(m_storage.GetDatabase());
-    if (!VerifyUnissuedKeys(secret, batch)) return false;
+    const uint32_t target = size > 0 ? size : m_lookahead;
+    // Which keys are missing from the window [next, next + target) of each account.
+    std::vector<KeyId> missing;
     for (uint32_t account : {ACCOUNT_RECEIVE, ACCOUNT_CHANGE}) {
-        const uint64_t end = uint64_t{m_next[account]} + LOOKAHEAD; // 64-bit: no wrap near the top of the index range
+        const uint64_t end = uint64_t{m_next[account]} + target; // 64-bit: no wrap near the top of the index range
         for (uint64_t i = m_next[account]; i < end && i <= std::numeric_limits<uint32_t>::max(); ++i) {
-            const uint32_t index = static_cast<uint32_t>(i);
-            if (m_keys.count({account, index})) continue;
-            slhdsa::SecretKey sk;
-            slhdsa::PublicKey pk;
-            if (!p2mr::DeriveKey(secret, account, index, sk, pk)) return false;
-            memory_cleanse(sk.data(), sk.size());
-            if (!batch.WritePQKey(account, index, std::vector<unsigned char>(pk.begin(), pk.end()))) return false;
-            AddKey(account, index, pk);
+            if (!m_keys.count({account, static_cast<uint32_t>(i)})) missing.emplace_back(account, static_cast<uint32_t>(i));
         }
     }
+    CKeyingMaterial secret;
+    if (!GetSecret(secret)) {
+        // Locked: keys cannot be verified or derived now. Remember it if the window is short, so that a
+        // rescan can warn that coins sent to later addresses may be missed until the wallet is unlocked.
+        if (!missing.empty()) {
+            if (!m_topup_blocked_by_lock) {
+                LogPrintf("Post-quantum keys: the wallet is locked, so %u keys ahead of the last used address cannot be derived. Unlock the wallet (and rescan if coins are missing).\n", missing.size());
+            }
+            m_topup_blocked_by_lock = true;
+        }
+        return false;
+    }
+    WalletBatch batch(m_storage.GetDatabase());
+    if (!VerifyUnissuedKeys(secret, batch)) return false;
+    std::vector<slhdsa::PublicKey> pubkeys;
+    if (!DerivePubKeys(secret, missing, pubkeys)) return false;
+    for (size_t i = 0; i < missing.size(); ++i) {
+        if (!batch.WritePQKey(missing[i].first, missing[i].second, std::vector<unsigned char>(pubkeys[i].begin(), pubkeys[i].end()))) return false;
+        AddKey(missing[i].first, missing[i].second, pubkeys[i]);
+    }
+    m_topup_blocked_by_lock = false;
     return true;
+}
+
+bool PQScriptPubKeyMan::TopUpBlockedByLock() const
+{
+    LOCK(cs_pq);
+    return m_topup_blocked_by_lock;
 }
 
 util::Result<CTxDestination> PQScriptPubKeyMan::NextDestination(uint32_t account, uint32_t* index_out)
