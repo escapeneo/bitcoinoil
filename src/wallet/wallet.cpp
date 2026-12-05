@@ -2058,12 +2058,14 @@ void CWallet::blockConnected(const interfaces::BlockInfo& block)
     AbandonTransactionsInvalidAfterPQStage();
 }
 
-void CWallet::AbandonTransactionsInvalidAfterPQStage()
+void CWallet::AbandonTransactionsInvalidAfterPQStage(bool at_load)
 {
     AssertLockHeld(cs_wallet);
     if (m_last_block_processed_height < 0) return;
     const int next_height{m_last_block_processed_height + 1};
-    if (!Params().GetConsensus().IsPQBoundary(next_height)) return;
+    // Live, only when the next block starts a stage. At load (or after catching up), against the current stage:
+    // the wallet may have missed the boundary while it was not loaded.
+    if (at_load ? next_height < Params().GetConsensus().PQFirstRuleHeight() : !Params().GetConsensus().IsPQBoundary(next_height)) return;
     // (The mempool was purged when the block was connected, before this notification: a transaction the
     // node kept is still in the mempool and is left alone. After a reorganisation back below the boundary
     // an abandoned transaction stays abandoned; its coins are simply available again.)
@@ -2071,6 +2073,8 @@ void CWallet::AbandonTransactionsInvalidAfterPQStage()
     std::vector<uint256> invalid;
     for (const auto& [hash, wtx] : mapWallet) {
         if (wtx.IsCoinBase() || wtx.tx->IsHogEx() || wtx.isAbandoned() || wtx.InMempool() || GetTxDepthInMainChain(wtx) != 0) continue;
+        // At load the wallet has not learnt the mempool state yet: ask the node.
+        if (at_load && chain().isInMempool(hash)) continue;
         bool bad{CheckPQOutputRules(CMutableTransaction{*wtx.tx}).has_value()};
         if (!bad && ec_off) {
             for (const CTxIn& txin : wtx.tx->vin) {
@@ -2084,7 +2088,7 @@ void CWallet::AbandonTransactionsInvalidAfterPQStage()
     for (const uint256& hash : invalid) {
         const auto it = mapWallet.find(hash);
         // An earlier abandonment in this loop may have covered it (descendants are abandoned too).
-        if (it == mapWallet.end() || it->second.isAbandoned() || it->second.InMempool()) continue;
+        if (it == mapWallet.end() || it->second.isAbandoned() || it->second.InMempool() || (at_load && chain().isInMempool(hash))) continue;
         if (AbandonTransaction(hash)) {
             WalletLogPrintf("Transaction %s can no longer confirm under the post-quantum rules that start at block %d: abandoned, its coins are available again.\n", hash.ToString(), next_height);
         }
@@ -4563,6 +4567,13 @@ bool CWallet::AttachChain(const std::shared_ptr<CWallet>& walletInstance, interf
         walletInstance->GetDatabase().IncrementUpdateCounter();
     }
     walletInstance->m_attaching_chain = false;
+
+    // BTCOIL-PQ-001: the boundary notification only reaches a loaded wallet. A wallet loaded (or caught up) after a
+    // stage started abandons the transactions that stage made invalid now.
+    {
+        LOCK(walletInstance->cs_wallet);
+        walletInstance->AbandonTransactionsInvalidAfterPQStage(/*at_load=*/true);
+    }
 
     return true;
 }

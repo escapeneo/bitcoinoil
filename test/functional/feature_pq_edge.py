@@ -113,7 +113,15 @@ class PQEdgeTest(BitcoinOilTestFramework):
         assert_equal(node.gettransaction(spend)["confirmations"], 1)
 
         self.log.info("Phase A boundary: a transaction with a classical output leaves the mempool; a migration stays")
+        # A second wallet that is not loaded when the boundary passes.
+        node.createwallet("late")
+        late = node.get_wallet_rpc("late")
+        node.get_wallet_rpc(self.default_wallet_name).sendtoaddress(late.getnewaddress(), 5)
+        node.unloadwallet("late")
         self.mine(node, PHASE_A - 2 - node.getblockcount(), legacy)  # 303
+        node.loadwallet("late")
+        late_tx = late.sendtoaddress(legacy, 1)  # a classical output: invalid from Phase A
+        node.unloadwallet("late")
         utxos = [u for u in node.listunspent() if not self.is_p2mr(node, u["txid"], u["vout"]) and u["spendable"]]
         to_legacy_hex = self.spend(node, utxos[0], legacy)
         to_legacy = node.sendrawtransaction(to_legacy_hex)
@@ -128,6 +136,10 @@ class PQEdgeTest(BitcoinOilTestFramework):
         assert_equal(node.getrawmempool(), [to_pq])
         child = node.sendrawtransaction(self.spend(node, {"txid": parent, "vout": 0, "amount": utxos[2]["amount"] - RAW_FEE}, pq))
         assert_raises_rpc_error(-26, "pq-output-not-p2mr", node.sendrawtransaction, to_legacy_hex)
+        self.log.info("A wallet loaded after the boundary abandons its transaction that the stage made invalid")
+        node.loadwallet("late")
+        assert any(d.get("abandoned", False) for d in late.gettransaction(late_tx)["details"])
+        node.unloadwallet("late")
         self.log.info("The wallet abandons it, so that its coin is available again")
         node.syncwithvalidationinterfacequeue()
         assert self.abandoned(node, to_legacy)

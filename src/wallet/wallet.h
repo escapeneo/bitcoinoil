@@ -909,7 +909,9 @@ public:
     //! invalid (outputs that are not P2MR from Phase A, classical inputs from the switch-off, MWEB data from
     //! PQHeight other than an exit, and so on). The node dropped them from its mempool; abandoning releases their
     //! inputs, which would otherwise stay marked as spent by a transaction that can never confirm.
-    void AbandonTransactionsInvalidAfterPQStage() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! at_load: called once when the wallet is attached to the chain, against the current stage (from the first
+    //! rule height on), instead of only when the next block starts a stage.
+    void AbandonTransactionsInvalidAfterPQStage(bool at_load = false) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! Import a post-quantum secret (importpqsecret). Returns an error, or nullopt on success. The caller rescans.
     std::optional<bilingual_str> ImportPQSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change);
     //! True if the next block is at or after PQHeight: new receive and change addresses must be P2MR.
