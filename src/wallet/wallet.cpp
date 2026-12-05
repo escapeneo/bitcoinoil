@@ -2270,6 +2270,15 @@ bool CWallet::IsHDEnabled() const
 bool CWallet::CanGetAddresses(bool internal) const
 {
     LOCK(cs_wallet);
+    if (IsPQActive()) {
+        // BTCOIL-PQ-001: from PQHeight every new address but an MWEB one is post-quantum. A wallet whose
+        // post-quantum keys are set up (an imported secret, also in a blank wallet) can hand them out without
+        // classical keys; one whose keys are not set up yet creates them from its classical seed, as below.
+        if (const PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan(); pq && pq->IsSetUp() &&
+            (pq->CanGetAddresses(internal ? KeyPurpose::INTERNAL : KeyPurpose::EXTERNAL) || !IsLocked())) {
+            return true;
+        }
+    }
     if (m_spk_managers.empty()) return false;
     for (OutputType t : OUTPUT_TYPES) {
         auto spk_man = GetScriptPubKeyMan(t, internal);

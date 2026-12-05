@@ -112,7 +112,12 @@ class PQBackupTest(BitcoinOilTestFramework):
         node.unloadwallet("post_used")
         self.log.info("...but a wallet without post-quantum keys accepts one at any time")
         node.createwallet(wallet_name="post_blank", blank=True)
-        node.get_wallet_rpc("post_blank").importpqsecret(third["secret"], 0, 0, False, third["fingerprint"])
+        post_blank = node.get_wallet_rpc("post_blank")
+        assert_raises_rpc_error(-4, "has no available keys", post_blank.getnewaddress)
+        post_blank.importpqsecret(third["secret"], 0, 0, False, third["fingerprint"])
+        self.log.info("...and from PQHeight hands out post-quantum receive and change addresses without classical keys")
+        assert post_blank.getnewaddress().startswith(P2MR_PREFIX)
+        assert post_blank.getrawchangeaddress().startswith(P2MR_PREFIX)
         self.log.info("Counters: import accepts every state the wallet can reach (issuance limit + largest lookahead), not more")
         MAX_NEXT_INDEX = (1 << 30) + 100000
         node.createwallet(wallet_name="post_limit", blank=True)
