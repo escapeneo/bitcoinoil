@@ -92,7 +92,8 @@ class PQEdgeTest(BitcoinOilTestFramework):
         self.mine(node, 1, legacy)  # 301
         assert_equal(node.gettransaction(spend)["confirmations"], 1)
         old_299 = node.getblockhash(PQ_HEIGHT - 1)
-        node.invalidateblock(old_299)
+        with node.assert_debug_log(expected_msgs=["Post-quantum stage boundary at height 300", "(no script verified)"]):
+            node.invalidateblock(old_299)
         assert_equal(node.getblockcount(), PQ_HEIGHT - 2)
         self.log.info("Below PQHeight again: nothing that pays or spends P2MR is left in the mempool")
         assert_equal(node.getrawmempool(), [])
@@ -119,7 +120,8 @@ class PQEdgeTest(BitcoinOilTestFramework):
         to_pq = node.sendrawtransaction(self.spend(node, utxos[1], pq))
         mining = node.getnewaddress()
         assert mining.startswith(P2MR_PREFIX)
-        self.generateblock(node, mining, [], sync_fun=self.no_op)  # 304, empty: the next block is Phase A
+        with node.assert_debug_log(expected_msgs=["Post-quantum stage boundary at height 305", "(no script verified)"]):
+            self.generateblock(node, mining, [], sync_fun=self.no_op)  # 304, empty: the next block is Phase A
         assert_equal(node.getrawmempool(), [to_pq])
         assert_raises_rpc_error(-26, "pq-output-not-p2mr", node.sendrawtransaction, to_legacy_hex)
         self.log.info("The wallet abandons it, so that its coin is available again")
@@ -158,7 +160,8 @@ class PQEdgeTest(BitcoinOilTestFramework):
         pq_utxos = [u for u in node.listunspent() if self.is_p2mr(node, u["txid"], u["vout"]) and u["spendable"]]
         pq_spend = node.sendrawtransaction(self.spend(node, pq_utxos[0], pq))
         assert tapleaf_spend in node.getrawmempool()
-        self.generateblock(node, mining, [], sync_fun=self.no_op)  # 311, empty: the next block has EC switched off
+        with node.assert_debug_log(expected_msgs=["Post-quantum stage boundary at height 312", "(scripts of P2MR spends verified)"]):
+            self.generateblock(node, mining, [], sync_fun=self.no_op)  # 311, empty: the next block has EC switched off
         # The SLH-DSA spend stays. The tapscript-leaf spend also spends P2MR, but fails the scripts of the next
         # block: left in the mempool it would make every block template invalid.
         assert_equal(node.getrawmempool(), [pq_spend])
