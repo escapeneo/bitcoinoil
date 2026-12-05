@@ -21,6 +21,9 @@ Local changes (BitcoinOil), marked "BitcoinOil local patch" in the source:
   (`m` may be NULL; `memcpy` from NULL is undefined even for 0 bytes). Output unchanged.
 - `slh_sha2.c`: `sha2_256_chain` with `s == 0` copies `x` to `tmp` only if they are different buffers
   (`sha2_256_wots_chain` calls it with `tmp == x`; overlapping `memcpy` is undefined). Output unchanged.
+- `slh_sha2.c`, BTCOIL-PQ-001: `sha2_256_prf_msg` and `sha2_512_prf_msg` (HMAC keyed with SK.prf) wipe their
+  key pad, inner digest and hash state before returning, with `slh_sha2_btco_cleanse` (same technique). The
+  `slh_var_t` wipe does not reach these locals. Output unchanged (ACVP and OpenSSL vectors in the unit tests).
 - `plat_local.h`: `#error` if the compiler does not define `__BYTE_ORDER__`, `__ORDER_BIG_ENDIAN__` and
   `__ORDER_LITTLE_ENDIAN__`. An undefined macro is 0 in `#if`, which would select the big-endian path on a
   little-endian target and silently change every hash. MSVC does not define them; `build_msvc` is not a supported

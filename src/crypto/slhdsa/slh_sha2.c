@@ -11,6 +11,21 @@
 #include "slh_adrs.h"
 #include "slh_var.h"
 
+/* --- BitcoinOil local patch (BTCOIL-PQ-001), not from upstream slhdsa-c ---
+   PRFmsg keys HMAC with SK.prf. Its pad, the inner digest and the hash state derived from it are wiped
+   before the functions return, in a way the compiler cannot drop as a dead store (as slh_btco_cleanse in
+   slh_dsa.c and support/cleanse.cpp). The slh_var_t wipe does not cover these locals. */
+static void *(*const volatile slh_sha2_btco_memset)(void *, int, size_t) = memset;
+
+static void slh_sha2_btco_cleanse(void *p, size_t len)
+{
+  slh_sha2_btco_memset(p, 0, len);
+#if defined(__GNUC__) || defined(__clang__)
+  __asm__ __volatile__("" : : "r"(p) : "memory");
+#endif
+}
+/* --- end of BitcoinOil local patch --- */
+
 /* Cat 1: Hmsg(R, PK.seed, PK.root, M) = */
 /* MGF1-SHA-256(R || PK.seed || SHA-256(R ||PK.seed || PK.root || */
 /* M), m) */
@@ -214,6 +229,10 @@ static void sha2_256_prf_msg(slh_var_t *var, uint8_t *h,
   sha2_256_update(&sha2, pad, 64);
   sha2_256_update(&sha2, buf, 32);
   sha2_256_final_len(&sha2, h, n);
+
+  slh_sha2_btco_cleanse(pad, sizeof(pad));
+  slh_sha2_btco_cleanse(buf, sizeof(buf));
+  slh_sha2_btco_cleanse(&sha2, sizeof(sha2));
 }
 
 /* Cat 3, 5: PRFmsg(SK.prf, opt_rand, M) = */
@@ -261,6 +280,10 @@ static void sha2_512_prf_msg(slh_var_t *var, uint8_t *h,
   sha2_512_update(&sha2, pad, 128);
   sha2_512_update(&sha2, buf, 64);
   sha2_512_final_len(&sha2, h, n);
+
+  slh_sha2_btco_cleanse(pad, sizeof(pad));
+  slh_sha2_btco_cleanse(buf, sizeof(buf));
+  slh_sha2_btco_cleanse(&sha2, sizeof(sha2));
 }
 
 /* Cat 1: T_l(PK.seed, ADRS, M1 ) = */
