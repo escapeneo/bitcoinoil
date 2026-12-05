@@ -398,6 +398,37 @@ class PQBackupTest(BitcoinOilTestFramework):
         assert "exportpqsecret" in info["pq_backup_warning"]
         assert "exportpqsecret" in w.listdescriptors(True)["warning"]
 
+        self.log.info("encryptwallet derives unused post-quantum keys again from the new master key")
+        node.createwallet("encrypt_unused")
+        w = node.get_wallet_rpc("encrypt_unused")
+        w.keypoolrefill()  # creates the post-quantum keys from the master key, hands out no address
+        before = w.exportpqsecret()
+        assert_equal((before["receive_index"], before["change_index"]), (0, 0))
+        assert_equal(w.getwalletinfo()["pq_secret_from_master"], True)
+        result = w.encryptwallet("pass")
+        assert "post-quantum" not in result
+        info = w.getwalletinfo()
+        assert_equal(info["pq_keys"], True)
+        assert_equal(info["pq_secret_from_master"], True)
+        assert "pq_backup_warning" not in info
+        w.walletpassphrase("pass", 600)
+        after = w.exportpqsecret()
+        assert before["secret"] != after["secret"]
+        assert before["fingerprint"] != after["fingerprint"]
+        assert "warning" not in w.listdescriptors(True)
+        self.log.info("...so a backup of the new master key restores them")
+        node.createwallet(wallet_name="encrypt_unused_restored", blank=True)
+        restored = node.get_wallet_rpc("encrypt_unused_restored")
+        assert all(r["success"] for r in restored.importdescriptors(self.descriptor_requests(w)))
+        assert_equal(restored.exportpqsecret()["secret"], after["secret"])
+        self.log.info("...and a payment to the first address after encryption is seen by the restored wallet")
+        miner = node.get_wallet_rpc(self.default_wallet_name)
+        address = w.getnewaddress()
+        assert_equal(restored.getnewaddress(), address)
+        self.pay(miner, address, 1)
+        assert_equal(w.getbalance(), 1)
+        assert_equal(restored.getbalance(), 1)
+
         self.log.info("A wallet encrypted at creation derives its post-quantum keys from its (only) master key")
         node.createwallet(wallet_name="encrypted_at_creation", passphrase="pass")
         w = node.get_wallet_rpc("encrypted_at_creation")

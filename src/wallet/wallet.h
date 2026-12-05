@@ -889,6 +889,14 @@ public:
     //! is unlocked, and the upgrade is near or active, create them from that master key, so that the rescan
     //! that follows finds the P2MR coins of a restored wallet.
     void MaybeSetupDerivedPQKeys() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! After encryptwallet replaced the master key: if the post-quantum secret was derived from the old master
+    //! and never used (no address handed out, none of its keys in a wallet transaction), derive it again from
+    //! the new master, so that it stays covered by a backup of the master key and an unencrypted copy of the
+    //! wallet cannot spend later P2MR coins. Otherwise the keys are kept (existing addresses stay valid).
+    //! Returns true if the keys were replaced. Needs an unlocked wallet.
+    bool MaybeRederivePQKeysForNewMaster() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! Whether a key of the post-quantum manager appears in an output of a wallet transaction.
+    bool PQKeysSeenOnChain(const PQScriptPubKeyMan& pq) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! True if the wallet would derive post-quantum keys from its master key but cannot because it is locked
     //! (no post-quantum records, a qualifying master key, the next block at or past PQHeight). It may be a
     //! restored backup whose P2MR coins the scans so far could not see: unlock and rescan from PQHeight.

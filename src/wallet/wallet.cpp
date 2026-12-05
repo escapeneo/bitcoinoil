@@ -1004,6 +1004,8 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
                 }
             }
         }
+        // BTCOIL-PQ-001: post-quantum keys that never handed out an address follow the new master key.
+        MaybeRederivePQKeysForNewMaster();
         Lock();
 
         // Need to completely rewrite the wallet file; if we don't, bdb might keep
@@ -3543,6 +3545,38 @@ void CWallet::MaybeSetupDerivedPQKeys()
     if (!pq) WalletLogPrintf("Could not create the post-quantum keys from the imported master key: %s\n", util::ErrorString(pq).original);
 }
 
+bool CWallet::PQKeysSeenOnChain(const PQScriptPubKeyMan& pq) const
+{
+    AssertLockHeld(cs_wallet);
+    for (const auto& [hash, wtx] : mapWallet) {
+        for (const CTxOut& out : wtx.tx->vout) {
+            if (pq.IsMine(GenericAddress{out.scriptPubKey}) != ISMINE_NO) return true;
+        }
+    }
+    return false;
+}
+
+bool CWallet::MaybeRederivePQKeysForNewMaster()
+{
+    AssertLockHeld(cs_wallet);
+    PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
+    if (!pq || !pq->IsSetUp() || IsLocked()) return false;
+    if (pq->GetOrigin() == PQSecretOrigin::NONE) return false; // random or imported: never replaced
+    if (PQSecretFromCurrentMaster()) return false;              // the master key did not change
+    // The same "never used" rule as importpqsecret's exception: no address handed out, nothing seen on chain.
+    if (pq->GetNextIndex(PQScriptPubKeyMan::ACCOUNT_RECEIVE) != 0 || pq->GetNextIndex(PQScriptPubKeyMan::ACCOUNT_CHANGE) != 0) return false;
+    if (PQKeysSeenOnChain(*pq)) return false;
+    const std::optional<PQMasterKey> master{GetPQMasterKey(/*material=*/true)};
+    if (!master) return false;
+    const CKeyingMaterial secret{PQScriptPubKeyMan::DeriveSecretFromMaster(master->origin, master->material)};
+    if (!pq->ReplaceUnusedDerived(secret, master->origin, master->id)) {
+        WalletLogPrintf("Could not derive the unused post-quantum keys again from the new master key; the old ones are kept.\n");
+        return false;
+    }
+    WalletLogPrintf("Replaced the unused post-quantum keys by keys derived from the new master key.\n");
+    return true;
+}
+
 bool CWallet::PQKeysPendingUnlock() const
 {
     AssertLockHeld(cs_wallet);
@@ -3603,16 +3637,8 @@ std::optional<bilingual_str> CWallet::ImportPQSecret(const CKeyingMaterial& secr
         SetWalletFlag(WALLET_FLAG_PQ_KEYS);
         pq = &LoadPQScriptPubKeyMan();
     }
-    // Whether any of the existing post-quantum keys appears in a wallet transaction (ImportSecret replaces an
-    // unused derived secret only).
-    bool seen_on_chain{false};
-    for (const auto& [hash, wtx] : mapWallet) {
-        for (const CTxOut& out : wtx.tx->vout) {
-            if (pq->IsMine(GenericAddress{out.scriptPubKey}) != ISMINE_NO) seen_on_chain = true;
-        }
-        if (seen_on_chain) break;
-    }
-    auto error = pq->ImportSecret(secret, next_receive, next_change, seen_on_chain);
+    // ImportSecret replaces an unused derived secret only.
+    auto error = pq->ImportSecret(secret, next_receive, next_change, PQKeysSeenOnChain(*pq));
     if (!error) WalletLogPrintf("Imported a post-quantum (P2MR) secret.\n");
     return error;
 }

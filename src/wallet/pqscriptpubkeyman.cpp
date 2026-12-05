@@ -142,6 +142,14 @@ bool PQScriptPubKeyMan::SetupDerived(const CKeyingMaterial& secret, PQSecretOrig
     return SetupFromSecret(secret, 0, 0, origin, master_id);
 }
 
+bool PQScriptPubKeyMan::ReplaceUnusedDerived(const CKeyingMaterial& secret, PQSecretOrigin origin, const CKeyID& master_id)
+{
+    LOCK(cs_pq);
+    if (origin == PQSecretOrigin::NONE || m_origin == PQSecretOrigin::NONE) return false;
+    if (!m_have_check_pubkey || m_next[ACCOUNT_RECEIVE] != 0 || m_next[ACCOUNT_CHANGE] != 0) return false;
+    return SetupFromSecret(secret, 0, 0, origin, master_id, /*replace=*/true);
+}
+
 CKeyingMaterial PQScriptPubKeyMan::DeriveSecretFromMaster(PQSecretOrigin origin, Span<const unsigned char> material)
 {
     // Same key as p2mr::DeriveKey, different message: that one starts with a 32-byte secret and is 40 bytes
@@ -177,7 +185,8 @@ bool PQScriptPubKeyMan::SetupFromSecret(const CKeyingMaterial& secret, uint32_t 
                                         PQSecretOrigin origin, const CKeyID& master_id, bool replace)
 {
     // Never generate over existing records: a secret that exists, even with other records missing or
-    // damaged, may still be needed to recover funds. (ImportSecret's exception passes `replace`.)
+    // damaged, may still be needed to recover funds. (ImportSecret's and ReplaceUnusedDerived's exceptions pass
+    // `replace`.)
     if (HasAnyState() != replace) return false;
     if (secret.size() != SECRET_SIZE) return false;
     if (m_storage.IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) return false;

@@ -132,7 +132,7 @@ void AskPassphraseDialog::accept()
                                              "For security reasons, previous backups of the unencrypted wallet file "
                                              "will become useless as soon as you start using the new, encrypted wallet.") +
                                              "</b>" +
-                                             (model->wallet().privateKeysDisabled() || !model->wallet().hasPQKeys() ? QString() :
+                                             (model->wallet().privateKeysDisabled() || !model->wallet().hasPQKeys() || model->wallet().pqSecretFromMaster() ? QString() :
                                               "<br><br><b>" + tr("This does not hold for post-quantum addresses: their keys were not replaced, and they are not derived from the new seed. An unencrypted backup made after this wallet got post-quantum keys can still spend all its post-quantum coins, including future ones. Destroy such backups, or move the coins to a new wallet.") + "</b>") +
                                              "</qt>");
                     } else {

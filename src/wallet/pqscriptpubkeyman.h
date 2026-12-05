@@ -56,6 +56,11 @@ public:
     //! Like SetupGeneration, with a secret derived from the wallet's master private key material. The origin
     //! (kind and the id of the master public key) is stored with it.
     bool SetupDerived(const CKeyingMaterial& secret, PQSecretOrigin origin, const CKeyID& master_id);
+    //! Replace a secret derived from an earlier master key by one derived from the current master key, after
+    //! encryptwallet replaced it. Only if the existing secret was derived (origin recorded) and never handed out
+    //! an address (both next indexes 0); the caller also checks that none of its keys appears in a wallet
+    //! transaction. The old records go in the same database transaction as the new ones are written.
+    bool ReplaceUnusedDerived(const CKeyingMaterial& secret, PQSecretOrigin origin, const CKeyID& master_id);
     //! The post-quantum secret for a master private key: HMAC-SHA512 keyed with "BTCO-PQ-SLHDSA-v1" over
     //! "wallet secret" || origin byte || material, first 32 bytes. `material` is chain code || private key of
     //! the master xprv (DESCRIPTOR_MASTER) or the 32-byte HD seed key (HD_SEED).
@@ -174,7 +179,8 @@ private:
     //! itself does not match the check key.
     bool VerifyUnissuedKeys(const CKeyingMaterial& secret, WalletBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
     util::Result<CTxDestination> NextDestination(uint32_t account, uint32_t* index_out = nullptr) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
-    //! replace: erase the existing records in the same transaction (only for ImportSecret's exception).
+    //! replace: erase the existing records in the same transaction (only for the exceptions of ImportSecret and
+    //! ReplaceUnusedDerived).
     bool SetupFromSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change,
                          PQSecretOrigin origin = PQSecretOrigin::NONE, const CKeyID& master_id = {}, bool replace = false) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
 };
