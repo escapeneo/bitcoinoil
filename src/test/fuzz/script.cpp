@@ -151,7 +151,8 @@ FUZZ_TARGET_INIT(script, initialize_script)
         (void)GetKeyForDestination(/*store=*/{}, tx_destination_1);
         const CScript dest{GetScriptForDestination(tx_destination_1)};
         const bool valid{IsValidDestination(tx_destination_1)};
-        Assert(dest.empty() != valid);
+        // An MWEB StealthAddress is valid but has no script.
+        Assert(dest.empty() != valid || std::holds_alternative<StealthAddress>(tx_destination_1));
 
         Assert(valid == IsValidDestinationString(encoded_dest));
 
