@@ -11,15 +11,17 @@ New output type **P2MR** (BIP 360, witness version 2). Spends are signed with SL
 | Stage | When (mainnet) | What changes |
 |---|---|---|
 | 0. Guard window | the 720 blocks before PQHeight (~3 days) | No block may create a P2MR output (`pq-output-premature`). Upgrade before this window if you can. A node that first starts this release with its tip inside the window checks the blocks of the window at start-up (a few seconds) and continues; if one of them breaks the rule it refuses to start until restarted with `-reindex`. A node first started at or after PQHeight refuses to start until restarted with `-reindex` (regtest only logs a warning). |
-| 1. PQHeight | activation block, not set yet | `btco1z…` addresses (P2MR) become usable. MWEB is paused. |
+| 1. PQHeight | activation block, not set yet | `btco1z…` addresses (P2MR) become usable. MWEB is paused: no peg-ins or new MWEB outputs; MWEB coins may only leave MWEB, to a `btco1z…` address, until EC-off. |
 | 2. Phase A | PQHeight + 2,016 blocks (~8 days) | Every new output, the coinbase included, must be P2MR. |
-| 3. EC-off | PQHeight + 6,720 blocks (~4 weeks) | ECDSA/Schnorr spends become invalid. Coins not migrated are frozen. |
+| 3. EC-off | PQHeight + 6,720 blocks (~4 weeks) | ECDSA/Schnorr spends become invalid. Coins not migrated, and MWEB coins not moved out, are frozen. |
 
 What infrastructure will see:
 - Addresses `btco1z…` (`rbtco1z…` on regtest), **64 characters** long.
 - The output script is `OP_2 <32 bytes>`. RPC reports its type as **`witness_v2_p2mr`**.
 - Inputs are large: each one has a **7,856-byte signature, about 2,023 vB**. A full block holds about 490 PQ inputs.
-- Signing takes 0.2–0.5 s per input. Verifying is fast.
+- Signing takes 0.2–0.5 s per input. Verifying is fast: about 0.4 ms per input, about 0.2 s for a full block on one core.
+- The dust limit for a P2MR output is 6,198 sat.
+- Once a height is set, the node reports the stages in `getdeploymentinfo` (`pq`, `pq_phase_a`, `pq_ec_off`, as buried deployments) and in `getblocktemplate`. Full details: [doc/post-quantum.md](../../doc/post-quantum.md) and [doc/release-notes-pq.md](../../doc/release-notes-pq.md).
 
 On regtest the three stages are shortened to a few blocks: PQHeight = 110, Phase A = 115, EC-off = 120.
 
@@ -74,12 +76,16 @@ pqcli getblock "$(pqcli getbestblockhash)" 2 | head -40
 
 ## Step 5: explorer
 
-Point a **test copy** of your explorer at this node (RPC 127.0.0.1:28590, user/password `test`). Check:
+The BTCO explorer already has P2MR support on the branch `pq-p2mr` of https://github.com/Pan0ramix/btco-explorer (P2MR type label and addresses, large witnesses shown collapsed with their size, and a stage indicator on the home and status pages, hidden while no height is set). Its bundled ElectrumX patch needed no change. We tested it on regtest with Docker, including a reorg across all stages; please test it on your setup.
+
+Point a **test copy** of your explorer (branch `pq-p2mr`) at this node (RPC 127.0.0.1:28590, user/password `test`). Check:
 1. P2MR outputs show the address (`rbtco1z…`, 64 characters) and are not shown as "unknown" or "nonstandard".
 2. The address page for `$A` shows its balance and history.
 3. Transaction pages show the large witness (about 7.9 KB per input) without breaking the layout, and sizes and fees are right.
 4. Blocks after block 115 show the coinbase paying a P2MR address.
 5. The explorer survives the reorg in step 8.
+6. The stage indicator shows the right stage and the blocks left (compare with `pqcli getdeploymentinfo`).
+7. The MWEB page notes the pause after block 110.
 
 ## Step 6: ElectrumX
 
@@ -92,7 +98,7 @@ Point a **test ElectrumX** at this node (`DAEMON_URL=http://test:test@127.0.0.1:
    ```
 3. `blockchain.transaction.get` returns the big PQ transactions.
 
-Note: today's Electrum wallets cannot create P2MR addresses or sign PQ spends. Only the server side is tested here.
+Note: Electrum wallets cannot hold P2MR coins or sign PQ spends. The BTCO Electrum branch `btco-pq` (https://github.com/Pan0ramix/electrum-btco) can send to `btco1z…` addresses and has a "move all coins to a post-quantum address" tool; holding PQ coins needs BitcoinOil Core. Only the server side is tested here.
 
 ## Step 7: full blocks of PQ spends (validation and propagation)
 
@@ -141,6 +147,8 @@ sleep 5; rm -rf ~/btco-pq-regtest ~/btco-pq-regtest2
 
 ## Known limitations (also for the release notes)
 
+- **No post-quantum multisig or scripts.** After the switch-off only single-key P2MR outputs can be spent. Multisig and other script wallets must move their coins to a single-key `btco1z…` address before the switch-off.
+
 - **libbitcoinoilconsensus cannot check P2MR.** Its `verify_script` calls take one spent output, but a P2MR signature covers all of them (as with taproot). The library treats witness v2 as an unknown program and does not know the switch-off. Explorers and verifiers that use it must check P2MR spends with the node (`testmempoolaccept`, `getrawtransaction` of confirmed blocks) instead.
 - **Classical timelocked contracts that open after the switch-off cannot be migrated.** A coin whose only spending path unlocks after `pq_ec_off_height` (CLTV/CSV contracts, HTLC refunds, pre-signed transactions with a later nLockTime, payment-channel penalty or refund paths) needs a classical signature when the timelock opens, and from the switch-off none is valid. Close such contracts, or move the coins through a cooperative path, before the switch-off. Otherwise they are frozen.
 
@@ -153,7 +161,8 @@ Comment on https://github.com/escapeneo/bitcoinoil/pull/27 with:
 2. Explorer: did P2MR addresses, balances and big transactions display correctly?
 3. ElectrumX: did indexing and the scripthash queries work?
 4. Full block: size, weight and the connect time on the second node.
-5. Reorgs: did everything follow?
-6. Any error message, copied in full.
+5. Stage indicator and MWEB page of the explorer branch `pq-p2mr`.
+6. Reorgs: did everything follow?
+7. Any error message, copied in full.
 
 No mainnet or testnet height is set yet. It will be agreed with node, explorer and pool operators before anything goes live.
