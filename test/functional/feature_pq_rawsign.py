@@ -16,7 +16,7 @@ from decimal import Decimal
 
 from test_framework.messages import tx_from_hex
 from test_framework.test_framework import BitcoinOilTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, assert_raises_rpc_error
 from test_framework.wallet_util import get_generate_key
 
 PQ_HEIGHT = 300
@@ -52,7 +52,11 @@ class PQRawSignTest(BitcoinOilTestFramework):
         legacy = [k.p2pkh_addr for k in classical_keys]
         keys = [k.privkey for k in classical_keys]
         mining = w.getnewaddress("", "bech32")
-        self.generatetoaddress(node, PQ_HEIGHT + 1, mining)
+        self.generate(node, 1)
+        assert_raises_rpc_error(-4, "not available before block", w.getrawchangeaddress, "p2mr")
+        self.generatetoaddress(node, PQ_HEIGHT, mining)
+        assert w.getrawchangeaddress("p2mr").startswith(P2MR_PREFIX)
+        assert w.getrawchangeaddress("bech32").startswith(P2MR_PREFIX)  # every new change address is post-quantum
         p2mr = w.getnewaddress()
         assert p2mr.startswith(P2MR_PREFIX), p2mr
         txid_p2mr = w.sendtoaddress(p2mr, 10)

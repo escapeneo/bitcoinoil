@@ -913,6 +913,8 @@ public:
     //! True if the next block is at or after PQECOffHeight: only P2MR outputs can still be spent.
     bool IsPQECOff() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! A new post-quantum (P2MR) receiving address. Refused until the next block is at or after PQHeight.
+    //! BTCOIL-PQ-001: why no post-quantum (P2MR) address can be handed out yet (before PQHeight), if so.
+    std::optional<bilingual_str> PQAddressesUnavailable() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     util::Result<CTxDestination> GetNewPQDestination(const std::string label);
     //! A new coinbase payout address for a block at block_height, which the caller takes from the chain:
     //! P2MR from PQHeight, otherwise of the given classical type. It does not depend on the height the wallet

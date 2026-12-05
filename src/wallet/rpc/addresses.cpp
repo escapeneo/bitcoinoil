@@ -22,7 +22,7 @@ RPCHelpMan getnewaddress()
                 "so payments received with the address will be associated with 'label'.\n",
                 {
                     {"label", RPCArg::Type::STR, RPCArg::Default{""}, "The label name for the address to be linked to. It can also be set to the empty string \"\" to represent the default label. The label does not need to exist, it will be created if there is no label by the given name."},
-                    {"address_type", RPCArg::Type::STR, RPCArg::DefaultHint{"set by -addresstype"}, "The address type to use. Options are \"legacy\", \"p2sh-segwit\", \"bech32\", \"bech32m\", \"mweb\", and \"p2mr\" (post-quantum, only once the next block is at or above the post-quantum activation height)."},
+                    {"address_type", RPCArg::Type::STR, RPCArg::DefaultHint{"set by -addresstype"}, "The address type to use. Options are \"legacy\", \"p2sh-segwit\", \"bech32\", \"bech32m\", \"mweb\", and \"p2mr\" (post-quantum, only once the next block is at or above the post-quantum activation height). From that height on, every new address but an MWEB one is post-quantum (P2MR), whatever the type."},
                 },
                 RPCResult{
                     RPCResult::Type::STR, "address", "The new bitcoinoil address"
@@ -85,7 +85,7 @@ RPCHelpMan getrawchangeaddress()
                 "\nReturns a new BitcoinOil address, for receiving change.\n"
                 "This is for use with raw transactions, NOT normal use.\n",
                 {
-                    {"address_type", RPCArg::Type::STR, RPCArg::DefaultHint{"set by -changetype"}, "The address type to use. Options are \"legacy\", \"p2sh-segwit\", \"bech32\", \"bech32m\", and \"mweb\"."},
+                    {"address_type", RPCArg::Type::STR, RPCArg::DefaultHint{"set by -changetype"}, "The address type to use. Options are \"legacy\", \"p2sh-segwit\", \"bech32\", \"bech32m\", \"mweb\", and \"p2mr\" (post-quantum, only once the next block is at or above the post-quantum activation height). From that height on, every new change address but an MWEB one is post-quantum (P2MR), whatever the type."},
                 },
                 RPCResult{
                     RPCResult::Type::STR, "address", "The address"
@@ -110,7 +110,11 @@ RPCHelpMan getrawchangeaddress()
     }
 
     OutputType output_type = pwallet->m_default_change_type.value_or(pwallet->m_default_address_type);
-    if (!request.params[0].isNull()) {
+    if (!request.params[0].isNull() && request.params[0].get_str() == "p2mr") {
+        // BTCOIL-PQ-001: a post-quantum change address; from PQHeight every non-MWEB change address is one.
+        if (const auto error = pwallet->PQAddressesUnavailable()) throw JSONRPCError(RPC_WALLET_ERROR, error->original);
+        if (output_type == OutputType::MWEB) output_type = OutputType::BECH32;
+    } else if (!request.params[0].isNull()) {
         std::optional<OutputType> parsed = ParseOutputType(request.params[0].get_str());
         if (!parsed) {
             throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, strprintf("Unknown address type '%s'", request.params[0].get_str()));
