@@ -462,14 +462,24 @@ class PQBackupTest(BitcoinOilTestFramework):
             assert "post-quantum keys were NOT replaced" in result
             # The secret is stored encrypted: the locked wallet cannot reveal it.
             assert_raises_rpc_error(-13, "walletpassphrase", w.exportpqsecret)
+            # The key commitment was rewritten over the new ciphertext in the encryption's batch: the locked
+            # wallet hands out P2MR addresses without asking for an unlock first.
+            with node.assert_debug_log(expected_msgs=[], unexpected_msgs=["Unlock the wallet once"]):
+                assert w.getnewaddress().startswith(P2MR_PREFIX)
+                assert w.getrawchangeaddress().startswith(P2MR_PREFIX)
             w.walletpassphrase("pass", 600)
-            assert_equal(w.exportpqsecret(), before)
+            assert_equal(w.exportpqsecret()["secret"], before["secret"])
             if use:
                 assert w.getaddressinfo(address)["ismine"]
             info = w.getwalletinfo()
             assert_equal(info["pq_secret_from_master"], False)
             assert "exportpqsecret" in info["pq_backup_warning"]
             assert "exportpqsecret" in w.listdescriptors(True)["warning"]
+            w.walletlock()
+            w.unloadwallet()
+            node.loadwallet(name)  # the commitment on disk matches, too
+            with node.assert_debug_log(expected_msgs=[], unexpected_msgs=["Unlock the wallet once"]):
+                assert w.getnewaddress().startswith(P2MR_PREFIX)
 
     def test_secret_from_master_of_earlier_build(self, miner):
         if not self.is_sqlite_compiled() or not self.options.descriptors:
