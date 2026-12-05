@@ -21,7 +21,11 @@ Your pool runs YIIMP and mines BTCO as a merged (AuxPoW) coin, so the main point
 Other things to check:
 - The pool software accepts a `btco1z…` address. It is 64 characters long, longer than old addresses.
 - Payouts from `btco1z…` coins are bigger: each input is about **2,023 vB** (about 20× an old input) and takes 0.2–0.5 s to sign. Fees and payout batching will change.
+- The dust limit for a `btco1z…` output is **6,198 sat** (0.00006198 BTCO). Set the minimum payout above it.
 - Miners need new `btco1z…` payout addresses before Phase A.
+- **Backups:** post-quantum keys come from a new random secret that old wallet backups do not contain. Back up the pool wallet again after its first `btco1z…` address (`backupwallet`), and keep `exportpqsecret` output as a second copy. See step 4b.
+- **Encrypted (locked) pool wallets keep working:** `getauxblock` and `getnewaddress` hand out `btco1z…` addresses while the wallet is locked, as long as the wallet was unlocked once after its post-quantum keys were created. Wallets from rc2 test builds are accepted too.
+- **MWEB is paused at PQHeight.** If the pool wallet holds MWEB coins, move them out before EC-off; after PQHeight they can only go to a `btco1z…` address.
 
 On regtest all three stages are shortened to a few blocks, so you can see everything in minutes.
 
@@ -71,7 +75,9 @@ Use the node from step 2.
 **Before activation (blocks 0–109):**
 ```bash
 OLD=$(pqcli -rpcwallet=pool getnewaddress "" bech32)
-pqcli -rpcwallet=pool generatetoaddress 109 "$OLD"
+pqcli -rpcwallet=pool generatetoaddress 108 "$OLD"
+pqcli -rpcwallet=pool getnewaddress "" p2mr          # MUST FAIL: the next block (109) is below PQHeight
+pqcli -rpcwallet=pool generatetoaddress 1 "$OLD"     # block 109
 ```
 
 **Stage 1 (block 110): create a PQ address**
@@ -82,6 +88,7 @@ echo $PQ                       # starts with rbtco1z… on regtest (btco1z… on
 pqcli -rpcwallet=pool validateaddress "$PQ"
 pqcli createauxblock "$PQ"     # the merge-mining call
 pqcli getblocktemplate '{"rules":["segwit","mweb"]}' | head -40
+pqcli getdeploymentinfo | grep -A4 '"pq'   # pq, pq_phase_a, pq_ec_off with their heights
 ```
 Once the upgrade is scheduled the template carries `pq_p2mr_active` (true from block `pq_height`: P2MR spends are validated and may be in the block), `pq_coinbase_must_be_p2mr` (true from Phase A), and the three heights `pq_height`, `pq_phase_a_height`, `pq_ec_off_height`. Pool software that builds its own coinbase or filters transactions should read these instead of hard-coding heights.
 👉 **Optional, on a test YIIMP instance only:** add BTCO as a coin pointing at this node (RPC port 28590, `-rpcallowip` as needed), set its master wallet to `$PQ`, and check that it starts, accepts the address and builds aux work. Log in a test miner with a `btco1z…` address too.
@@ -119,7 +126,22 @@ The `generatetoaddress 101` above already took the chain past block 120.
 ```bash
 pqcli getblockcount
 pqcli -rpcwallet=pool sendtoaddress "$A" 0.5          # PQ coins still spend fine
+pqcli -rpcwallet=pool getbalances                     # classical coins are listed as frozen
 ```
+
+**Step 4b: backup and locked wallet**
+```bash
+pqcli -rpcwallet=pool getwalletinfo | grep pq_        # pq_keys true, pq_backup_warning shown
+pqcli -rpcwallet=pool backupwallet "$HOME/btco-pq-regtest/pool-backup.dat"
+pqcli -rpcwallet=pool exportpqsecret                  # secret, counters and fingerprint: store offline
+pqcli -rpcwallet=pool encryptwallet test-passphrase
+pqcli -rpcwallet=pool walletpassphrase test-passphrase 10
+pqcli -rpcwallet=pool getnewaddress "" p2mr           # unlocked once after encryption
+sleep 11                                              # the wallet locks again
+pqcli -rpcwallet=pool getauxblock                     # must still work while locked
+pqcli -rpcwallet=pool getnewaddress "" p2mr           # must still work while locked
+```
+👉 If your production pool wallet is encrypted, this is the case to check with your setup.
 
 **Reorg test:**
 ```bash
@@ -139,10 +161,11 @@ rm -rf ~/btco-pq-regtest
 
 ## What to send us
 
-1. Did both `getauxblock` and `createauxblock` work in every stage?
+1. Did both `getauxblock` and `createauxblock` work in every stage, also with the wallet locked?
 2. Did YIIMP accept a `btco1z…` master wallet and miner address (64 characters), and did a block reward land there?
 3. Did your payout script work from `btco1z…` coins? How long did it take, and what was the fee?
 4. Did the pool follow the reorg?
-5. Any error message: copy and paste it, or comment on the PR: https://github.com/escapeneo/bitcoinoil/pull/27
+5. Is your minimum payout above the 6,198 sat dust limit, and does YIIMP store 64-character addresses?
+6. Any error message: copy and paste it, or comment on the PR: https://github.com/escapeneo/bitcoinoil/pull/27
 
 Thank you! No mainnet date is set yet. We will agree on the activation height with you before anything goes live.
