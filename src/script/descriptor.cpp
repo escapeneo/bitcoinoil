@@ -470,24 +470,26 @@ public:
     bool ToStringHelper(const SigningProvider* arg, std::string& out, const StringType type, const DescriptorCache* cache = nullptr) const final
     {
         std::string scan_key_str;
-        switch (type) {
-            case StringType::PRIVATE:
-                if (!m_pubkey_args[0]->ToPrivateString(*arg, scan_key_str)) return false;
-                break;
-            case StringType::NORMALIZED:
-            case StringType::PUBLIC: {
-                CKey master_scan_key;
-                master_scan_key.Set(m_master_scan_secret.vec().begin(), m_master_scan_secret.vec().end(), true);
+        // A freshly generated wallet descriptor holds the scan key as
+        // xprv/0'/100'/0', which the master key in the signing provider can
+        // print. The stored form of the descriptor (and so the one parsed when
+        // the wallet is loaded again) holds the scan key as a constant WIF key
+        // instead, and the wallet keeps only the master private key, not the
+        // scan secret. The scan secret is part of this descriptor and already
+        // printed in its public form, so the private form falls back to it.
+        if (type == StringType::PRIVATE && m_pubkey_args[0]->ToPrivateString(*arg, scan_key_str)) {
+            // Printed from the signing provider.
+        } else {
+            CKey master_scan_key;
+            master_scan_key.Set(m_master_scan_secret.vec().begin(), m_master_scan_secret.vec().end(), true);
 
-                std::string origin_str = "";
-                KeyOriginInfo origin_info;
-                if (m_pubkey_args[0]->GetKeyOrigin(-1, origin_info)) {
-                    origin_str = "[" + HexStr(origin_info.fingerprint) + FormatHDKeypath(origin_info.hdkeypath) + "]";
-                }
-
-                scan_key_str = origin_str + EncodeSecret(master_scan_key);
-                break;
+            std::string origin_str = "";
+            KeyOriginInfo origin_info;
+            if (m_pubkey_args[0]->GetKeyOrigin(-1, origin_info)) {
+                origin_str = "[" + HexStr(origin_info.fingerprint) + FormatHDKeypath(origin_info.hdkeypath) + "]";
             }
+
+            scan_key_str = origin_str + EncodeSecret(master_scan_key);
         }
 
         std::string spend_key_str;
