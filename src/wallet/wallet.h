@@ -871,48 +871,17 @@ public:
     //! Returns the manager, generating the post-quantum secret if the wallet has none.
     //! Fails for wallets without private keys and while the wallet is locked.
     util::Result<PQScriptPubKeyMan*> GetOrCreatePQScriptPubKeyMan();
-    //! The master key the post-quantum secret is derived from: for descriptor wallets the root xprv of the
-    //! active receive descriptor (first of bech32, bech32m, p2sh-segwit, legacy that is active), for legacy
-    //! wallets the HD seed. Only a root of depth 0 whose first derivation step is hardened qualifies: no
-    //! public key below it can lead back to it. With `material`, also its private key material (needs an
-    //! unlocked wallet; nullopt otherwise). Without, only the origin and the id of its public key.
-    struct PQMasterKey {
-        PQSecretOrigin origin;
-        CKeyID id;
-        CKeyingMaterial material;
-    };
-    std::optional<PQMasterKey> GetPQMasterKey(bool material) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    //! True if the wallet has post-quantum keys whose secret is derived from its current master key, so that
-    //! a backup of the descriptors (listdescriptors true) or of the HD seed restores them.
-    bool PQSecretFromCurrentMaster() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    //! After a master key was imported (importdescriptors, sethdseed): if the wallet has no post-quantum keys yet,
-    //! is unlocked, and the upgrade is near or active, create them from that master key, so that the rescan
-    //! that follows finds the P2MR coins of a restored wallet.
-    void MaybeSetupDerivedPQKeys() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    //! After encryptwallet replaced the master key: if the post-quantum secret was derived from the old master
-    //! and never used (no address handed out, none of its keys in a wallet transaction), derive it again from
-    //! the new master, so that it stays covered by a backup of the master key and an unencrypted copy of the
-    //! wallet cannot spend later P2MR coins. Otherwise the keys are kept (existing addresses stay valid).
-    //! Returns true if the keys were replaced. Needs an unlocked wallet.
-    bool MaybeRederivePQKeysForNewMaster() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! True if the wallet's post-quantum secret was derived from its master private key by an earlier test build
+    //! (record "pqorigin"). The master public key of such a wallet is in clear in the wallet file and in
+    //! descriptor or xpub exports: a quantum attacker who has it can compute the master private key and with
+    //! it the secret. Reported as a risk (getwalletinfo pq_secret_from_master, pq_secret_warning).
+    bool PQSecretFromMaster() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! The warning for a wallet whose post-quantum secret was derived from its master key (see PQSecretFromMaster).
+    static bilingual_str PQSecretFromMasterWarning();
     //! Whether a key of the post-quantum manager appears in an output of a wallet transaction.
     bool PQKeysSeenOnChain(const PQScriptPubKeyMan& pq) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    //! True if the wallet would derive post-quantum keys from its master key but cannot because it is locked
-    //! (no post-quantum records, a qualifying master key, the next block at or past PQHeight). It may be a
-    //! restored backup whose P2MR coins the scans so far could not see: unlock and rescan from PQHeight.
-    bool PQKeysPendingUnlock() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! True if P2MR coins of this wallet may be missing until a rescan (getwalletinfo pq_rescan_needed).
     bool PQRescanNeeded() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    //! Set when the keys were derived at an unlock (see PQKeysPendingUnlock): no P2MR address is handed out
-    //! until a rescan from PQHeight or earlier has run with the wallet unlocked, so that an index already
-    //! used on chain is never given out again.
-    bool m_pq_rescan_after_derive GUARDED_BY(cs_wallet){false};
-    //! If m_pq_rescan_after_derive is set and the chain has at most PQ_AUTO_RESCAN_BLOCKS blocks from PQHeight,
-    //! rescan them now (walletpassphrase). Later, the rescan is left to the user (rescanblockchain).
-    static constexpr int PQ_AUTO_RESCAN_BLOCKS{720};
-    void MaybeRescanAfterPQDerive();
-    //! The error to return instead of a P2MR address while m_pq_rescan_after_derive is set.
-    std::optional<bilingual_str> PQAddressBlockedByRescan() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! When the next block starts a post-quantum stage, abandon the unconfirmed transactions that its rules make
     //! invalid (outputs that are not P2MR from Phase A, classical inputs from the switch-off, MWEB data from
     //! PQHeight other than an exit, and so on). The node dropped them from its mempool; abandoning releases their

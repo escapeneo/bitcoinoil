@@ -310,7 +310,6 @@ public:
     bool WritePQCheckPubKey(const std::vector<unsigned char>& pubkey);
     bool WritePQKey(uint32_t account, uint32_t index, const std::vector<unsigned char>& pubkey);
     bool WritePQNextIndex(uint32_t account, uint32_t next);
-    bool WritePQOrigin(uint8_t origin, const CKeyID& master_id);
     bool WritePQKeysHash(const uint256& hash);
     bool ErasePQKey(uint32_t account, uint32_t index);
     bool ErasePQOrigin();

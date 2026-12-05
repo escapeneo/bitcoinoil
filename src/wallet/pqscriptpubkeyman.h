@@ -18,19 +18,22 @@
 
 namespace wallet {
 
-/** Where the post-quantum secret of a wallet came from (record "pqorigin"). */
+/** Where the post-quantum secret of a wallet came from (record "pqorigin"). Only wallets created by the test
+ *  builds of 2026-12-04/05 have the record: they derived the secret from the master private key. That is no
+ *  longer done (the master public key is not secret against a quantum attacker); such wallets still load and
+ *  work, and report the origin as a risk. */
 enum class PQSecretOrigin : uint8_t {
-    NONE = 0,              //!< fresh entropy, or imported with importpqsecret (wallets of earlier test builds have no record)
-    DESCRIPTOR_MASTER = 1, //!< derived from the master xprv of the wallet's active descriptors
-    HD_SEED = 2,           //!< derived from the HD seed of a legacy wallet
+    NONE = 0,              //!< fresh entropy (GetStrongRandBytes), or imported with importpqsecret: no record
+    DESCRIPTOR_MASTER = 1, //!< (earlier test builds) derived from the master xprv of the wallet's active descriptors
+    HD_SEED = 2,           //!< (earlier test builds) derived from the HD seed of a legacy wallet
 };
 
 /** BTCOIL-PQ-001: keys and addresses for single-key post-quantum (P2MR + SLH-DSA) outputs.
  *
- *  One 32-byte secret per wallet. When the wallet has a master private key (descriptor wallets: the master
- *  xprv of the active descriptors; legacy wallets: the HD seed), the secret is derived from it with
- *  DeriveSecretFromMaster, so a backup of the descriptors or of the seed restores it. Otherwise it is fresh
- *  entropy. Keys are derived with p2mr::DeriveKey(secret, account, index): account 0 for receiving,
+ *  One 32-byte secret per wallet, from strong randomness, stored like the wallet's other private keys
+ *  (encrypted when the wallet is). It is independent of the wallet's master key and of its descriptors, so a
+ *  backup made before it was created does not contain it: back up the wallet file again, or exportpqsecret.
+ *  Keys are derived with p2mr::DeriveKey(secret, account, index): account 0 for receiving,
  *  account 1 for change.
  *
  *  The public key of every derived index is stored, so addresses can be recognised and handed out while
@@ -53,18 +56,6 @@ public:
     //! Create a random secret and the first keys, in one database transaction. Fails if the wallet is locked or
     //! if ANY post-quantum record already exists: an existing secret is never replaced, even with force.
     bool SetupGeneration(bool force = false) override;
-    //! Like SetupGeneration, with a secret derived from the wallet's master private key material. The origin
-    //! (kind and the id of the master public key) is stored with it.
-    bool SetupDerived(const CKeyingMaterial& secret, PQSecretOrigin origin, const CKeyID& master_id);
-    //! Replace a secret derived from an earlier master key by one derived from the current master key, after
-    //! encryptwallet replaced it. Only if the existing secret was derived (origin recorded) and never handed out
-    //! an address (both next indexes 0); the caller also checks that none of its keys appears in a wallet
-    //! transaction. The old records go in the same database transaction as the new ones are written.
-    bool ReplaceUnusedDerived(const CKeyingMaterial& secret, PQSecretOrigin origin, const CKeyID& master_id);
-    //! The post-quantum secret for a master private key: HMAC-SHA512 keyed with "BTCO-PQ-SLHDSA-v1" over
-    //! "wallet secret" || origin byte || material, first 32 bytes. `material` is chain code || private key of
-    //! the master xprv (DESCRIPTOR_MASTER) or the 32-byte HD seed key (HD_SEED).
-    static CKeyingMaterial DeriveSecretFromMaster(PQSecretOrigin origin, Span<const unsigned char> material);
     //! Where the secret came from, and the id of the master public key it was derived from (if any).
     PQSecretOrigin GetOrigin(CKeyID* master_id = nullptr) const;
     bool IsSetUp() const;
@@ -78,10 +69,9 @@ public:
     //! Import a secret exported by ExportSecret. Into a manager without post-quantum records: set it up with that
     //! secret, deriving every key below the next indexes and the lookahead after them. Into a manager that has
     //! records: only the same secret (by check key) is accepted; the next indexes move forward if larger.
-    //! One exception: a secret that was derived from the wallet's master key (not imported, not random) is
+    //! One exception: a secret of an earlier test build that was derived from the wallet's master key is
     //! replaced if it was never used: both next indexes are 0 and `seen_on_chain` (the caller looked at the
-    //! wallet's transactions) is false. This is the restore of a wallet that was encrypted after it got its keys:
-    //! importdescriptors derives keys from the new master, importpqsecret brings the old secret.
+    //! wallet's transactions) is false.
     //! Returns an error, or nullopt on success. The caller rescans.
     std::optional<bilingual_str> ImportSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change, bool seen_on_chain = true);
     //! True if any post-quantum record was loaded or created (complete or not).
@@ -179,10 +169,9 @@ private:
     //! itself does not match the check key.
     bool VerifyUnissuedKeys(const CKeyingMaterial& secret, WalletBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
     util::Result<CTxDestination> NextDestination(uint32_t account, uint32_t* index_out = nullptr) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
-    //! replace: erase the existing records in the same transaction (only for the exceptions of ImportSecret and
-    //! ReplaceUnusedDerived).
-    bool SetupFromSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change,
-                         PQSecretOrigin origin = PQSecretOrigin::NONE, const CKeyID& master_id = {}, bool replace = false) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
+    //! replace: erase the existing records (keys and origin) in the same transaction (only for the exception of
+    //! ImportSecret).
+    bool SetupFromSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change, bool replace = false) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
 };
 
 } // namespace wallet

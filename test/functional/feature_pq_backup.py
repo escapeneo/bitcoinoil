@@ -10,12 +10,16 @@
 - A wallet restored while locked says that it could not derive keys ahead; rescanblockchain after unlocking
   finds the rest.
 - exportpqsecret / importpqsecret, and the warnings of getwalletinfo, listdescriptors and dumpwallet.
-- The secret is derived from the wallet's master key: a descriptor backup (listdescriptors true, then
-  importdescriptors into a blank wallet) restores the P2MR coins, also on index 30. Wallets without a master key,
-  imported secrets and wallets encrypted after they got the keys keep the backup warning.
+- The secret is random, independent of the wallet's master key: a backup made before the first P2MR key, or a
+  descriptor backup (listdescriptors true), does not restore the P2MR coins; importpqsecret does. Every wallet
+  with post-quantum keys shows the backup warning.
+- A wallet of an earlier test build whose secret was derived from the master key (record pqorigin) still works
+  and reports it as a risk (pq_secret_from_master, pq_secret_warning).
 """
 from decimal import Decimal
 import os
+import shutil
+import sqlite3
 
 from test_framework.descriptors import descsum_create
 from test_framework.messages import hash256
@@ -58,7 +62,7 @@ class PQBackupTest(BitcoinOilTestFramework):
             early_backups[name] = os.path.join(self.options.tmpdir, name + ".dat")
             node.get_wallet_rpc(name).backupwallet(early_backups[name])
         self.generate(node, PQ_HEIGHT + 10)
-        early_secrets = {}
+        early_exports = {}
         for name in early_backups:
             w = node.get_wallet_rpc(name)
             if name == "early_enc":
@@ -67,8 +71,11 @@ class PQBackupTest(BitcoinOilTestFramework):
                 address = w.getnewaddress()
                 assert address.startswith(P2MR_PREFIX)
                 self.pay(miner, address, 1)
-            assert_equal(w.getwalletinfo()["pq_secret_from_master"], True)
-            early_secrets[name] = w.exportpqsecret()["secret"]
+            info = w.getwalletinfo()
+            assert_equal(info["pq_secret_from_master"], False)
+            assert "pq_secret_warning" not in info
+            assert "exportpqsecret" in info["pq_backup_warning"]
+            early_exports[name] = w.exportpqsecret()
 
         self.test_lookahead()
         self.test_restore_finds_later_addresses(miner)
@@ -78,60 +85,35 @@ class PQBackupTest(BitcoinOilTestFramework):
         self.test_restore_from_descriptors(miner)
         self.test_encryption_keeps_secret()
         self.test_restore_encrypted_after_keys(miner)
-        self.test_restore_early_backup(early_backups, early_secrets)
+        self.test_restore_early_backup(early_backups, early_exports)
+        self.test_secret_from_master_of_earlier_build(miner)
 
-    def test_restore_early_backup(self, backups, secrets):
-        self.log.info("A backup taken before the wallet had post-quantum keys restores them, on another node")
+    def test_restore_early_backup(self, backups, exports):
+        self.log.info("A backup taken before the wallet had post-quantum keys does not contain them")
         node1 = self.nodes[1]
-        node1.restorewallet("early_restored", backups["early"])
-        restored = node1.get_wallet_rpc("early_restored")
-        # The keys are derived from the master key before the rescan of the load, which finds the P2MR coins.
-        assert_equal(restored.getbalance(), 2)
-        assert_equal(restored.exportpqsecret()["secret"], secrets["early"])
-        self.log.info("Encrypted: the load cannot derive them; it warns and asks for a rescan")
-        res = node1.restorewallet("early_enc_restored", backups["early_enc"])
-        assert any("no post-quantum keys yet" in w for w in res["warnings"]), res
-        restored = node1.get_wallet_rpc("early_enc_restored")
-        info = restored.getwalletinfo()
-        assert_equal(info["pq_keys"], False)
-        assert_equal(info["pq_rescan_needed"], True)
-        self.log.info("Few blocks since PQHeight: the first unlock derives the keys and rescans them")
-        restored.walletpassphrase("pass", 600)
-        assert "pq_rescan_needed" not in restored.getwalletinfo()
-        assert_equal(restored.getbalance(), 2)
-        assert_equal(restored.exportpqsecret()["secret"], secrets["early_enc"])
-        assert_equal(restored.exportpqsecret()["receive_index"], 2)
+        for name, passphrase in (("early", None), ("early_enc", "pass")):
+            node1.restorewallet(name + "_restored", backups[name])
+            restored = node1.get_wallet_rpc(name + "_restored")
+            info = restored.getwalletinfo()
+            assert_equal(info["pq_keys"], False)
+            assert "pq_rescan_needed" not in info
+            assert_equal(restored.getbalance(), 0)
+            self.log.info("...importpqsecret with the export brings the P2MR coins back (%s)" % name)
+            if passphrase:
+                restored.walletpassphrase(passphrase, 600)
+            e = exports[name]
+            restored.importpqsecret(e["secret"], e["receive_index"], e["change_index"], True, e["fingerprint"])
+            assert_equal(restored.getbalance(), 2)
+            assert_equal(restored.exportpqsecret()["secret"], e["secret"])
 
-        self.log.info("Many blocks since PQHeight: the unlock derives the keys; no P2MR address before a rescan")
-        self.generate(self.nodes[0], 720)
-        node1.restorewallet("early_enc_restored2", backups["early_enc"])
-        restored = node1.get_wallet_rpc("early_enc_restored2")
-        assert_equal(restored.getwalletinfo()["pq_rescan_needed"], True)
-        restored.walletpassphrase("pass", 600)
-        info = restored.getwalletinfo()
-        assert_equal(info["pq_keys"], True)
-        assert_equal(info["pq_rescan_needed"], True)
-        assert_raises_rpc_error(None, "rescanblockchain %d" % PQ_HEIGHT, restored.getnewaddress)
-        assert_raises_rpc_error(None, "rescanblockchain %d" % PQ_HEIGHT, restored.getrawchangeaddress)
-        self.log.info("A rescan that starts after PQHeight does not count; one from PQHeight does")
-        restored.rescanblockchain(PQ_HEIGHT + 1)
-        assert_equal(restored.getwalletinfo()["pq_rescan_needed"], True)
-        restored.rescanblockchain(PQ_HEIGHT)
-        assert "pq_rescan_needed" not in restored.getwalletinfo()
-        assert_equal(restored.getbalance(), 2)
-        # The used indexes 0 and 1 were found: the next address is index 2.
-        assert_equal(restored.exportpqsecret()["receive_index"], 2)
-        restored.getnewaddress()
-        assert_equal(restored.exportpqsecret()["receive_index"], 3)
-
-        self.log.info("A wallet encrypted at creation gets its keys then, and is never asked for a rescan")
+        self.log.info("A wallet encrypted at creation gets random keys then, and is never asked for a rescan")
         node1.createwallet(wallet_name="new_encrypted", passphrase="pass")
         w = node1.get_wallet_rpc("new_encrypted")
         info = w.getwalletinfo()
         assert_equal(info["pq_keys"], True)
+        assert_equal(info["pq_secret_from_master"], False)
         assert "pq_rescan_needed" not in info
-        w.walletpassphrase("pass", 600)
-        assert w.getnewaddress().startswith(P2MR_PREFIX)
+        assert w.getnewaddress().startswith(P2MR_PREFIX)  # locked: the stored keys are handed out
 
     def test_lookahead(self):
         self.log.info("Default lookahead is 100 keys per account; -pqkeypool and keypoolrefill change it")
@@ -210,18 +192,18 @@ class PQBackupTest(BitcoinOilTestFramework):
         assert "pq_backup_warning" not in info
         assert "warning" not in plain.listdescriptors()
 
-        self.log.info("A secret derived from the wallet's master key needs no extra backup")
+        self.log.info("The random secret is not in the seed or the descriptors: every wallet with keys warns")
         src = node.get_wallet_rpc("src")
         info = src.getwalletinfo()
         assert_equal(info["pq_keys"], True)
-        assert_equal(info["pq_secret_from_master"], True)
-        assert "pq_backup_warning" not in info
-        assert "warning" not in src.listdescriptors()
-        assert "warning" not in src.listdescriptors(True)
+        assert_equal(info["pq_secret_from_master"], False)
+        assert "exportpqsecret" in info["pq_backup_warning"]
+        assert "exportpqsecret" in src.listdescriptors()["warning"]
+        assert "exportpqsecret" in src.listdescriptors(True)["warning"]
         # dumpwallet only supports legacy wallets; for a descriptor wallet it points to the right command.
-        assert_raises_rpc_error(-4, "listdescriptors true", src.dumpwallet, os.path.join(self.options.tmpdir, "dump.txt"))
+        assert_raises_rpc_error(-4, "exportpqsecret", src.dumpwallet, os.path.join(self.options.tmpdir, "dump.txt"))
 
-        self.log.info("A wallet without a master key gets a random secret, and the warnings")
+        self.log.info("A wallet without a master key gets a random secret too, and the warnings")
         node.createwallet(wallet_name="nomaster", blank=True)
         nomaster = node.get_wallet_rpc("nomaster")
         key = get_generate_key().privkey
@@ -263,7 +245,6 @@ class PQBackupTest(BitcoinOilTestFramework):
         assert_equal(imported.getbalance(), 3)
         info = imported.getwalletinfo()
         assert_equal(info["pq_keys"], True)
-        # An imported secret is not derived from this wallet's master key: the backup warning applies.
         assert_equal(info["pq_secret_from_master"], False)
         assert "exportpqsecret" in info["pq_backup_warning"]
         assert_equal(imported.exportpqsecret(), exported)
@@ -275,7 +256,8 @@ class PQBackupTest(BitcoinOilTestFramework):
         assert_equal(imported2.getbalance(), 3)
 
         self.log.info("Into an encrypted wallet only while it is unlocked")
-        node.createwallet(wallet_name="imported_enc", passphrase="pass")
+        # Blank: a wallet encrypted at creation past PQHeight gets its own post-quantum keys then.
+        node.createwallet(wallet_name="imported_enc", passphrase="pass", blank=True)
         imported_enc = node.get_wallet_rpc("imported_enc")
         assert_raises_rpc_error(-13, "walletpassphrase", imported_enc.importpqsecret, exported["secret"])
         imported_enc.walletpassphrase("pass", 600)
@@ -294,7 +276,7 @@ class PQBackupTest(BitcoinOilTestFramework):
         assert_raises_rpc_error(-4, "32 bytes", node.get_wallet_rpc("plain").importpqsecret, "00" * 31)
 
     def test_restore_from_descriptors(self, miner):
-        self.log.info("Descriptor backup: P2MR coins come back after importdescriptors into a new wallet")
+        self.log.info("Descriptor backup: the P2MR coins need exportpqsecret too")
         node1 = self.nodes[1]  # default lookahead (100)
         node1.createwallet("seeded")
         seeded = node1.get_wallet_rpc("seeded")
@@ -303,19 +285,18 @@ class PQBackupTest(BitcoinOilTestFramework):
         self.pay(miner, addresses[30], 1)  # index 30: found through the lookahead, not through stored indexes
         self.pay(miner, addresses[2], 2)
         assert_equal(seeded.getbalance(), 3)
-        assert_equal(seeded.getwalletinfo()["pq_secret_from_master"], True)
         exported = seeded.exportpqsecret()
+        assert "exportpqsecret" in seeded.listdescriptors(True)["warning"]
 
-        assert "warning" not in seeded.listdescriptors(True)
         requests = self.descriptor_requests(seeded)
         node1.createwallet(wallet_name="from_descriptors", blank=True)
         restored = node1.get_wallet_rpc("from_descriptors")
         assert all(r["success"] for r in restored.importdescriptors(requests))
+        # The import creates no post-quantum keys: nothing is derived from the imported master key.
+        assert_equal(restored.getwalletinfo()["pq_keys"], False)
+        assert_equal(restored.getbalance(), 0)
+        restored.importpqsecret(exported["secret"], 0, 0, True, exported["fingerprint"])
         assert_equal(restored.getbalance(), 3)
-        info = restored.getwalletinfo()
-        assert_equal(info["pq_keys"], True)
-        assert_equal(info["pq_secret_from_master"], True)
-        assert "pq_backup_warning" not in info
         # The same secret; the next address continues after the last one found in use.
         restored_export = restored.exportpqsecret()
         assert_equal(restored_export["secret"], exported["secret"])
@@ -355,12 +336,8 @@ class PQBackupTest(BitcoinOilTestFramework):
         node.createwallet(wallet_name="enc_after_restored", blank=True)
         restored = node.get_wallet_rpc("enc_after_restored")
         assert all(r["success"] for r in restored.importdescriptors(requests))
-        # importdescriptors derived keys from the new (active) master: not the ones that hold the coin.
-        info = restored.getwalletinfo()
-        assert_equal(info["pq_keys"], True)
-        assert_equal(info["pq_secret_from_master"], True)
+        assert_equal(restored.getwalletinfo()["pq_keys"], False)
         assert_equal(restored.getbalance(), 0)
-        self.log.info("importpqsecret replaces the unused derived secret")
         restored.importpqsecret(exported["secret"], exported["receive_index"], exported["change_index"], True, exported["fingerprint"])
         assert_equal(restored.getbalance(), 1)
         assert_equal(restored.exportpqsecret()["secret"], exported["secret"])
@@ -368,73 +345,57 @@ class PQBackupTest(BitcoinOilTestFramework):
         assert_equal(info["pq_secret_from_master"], False)
         assert "exportpqsecret" in info["pq_backup_warning"]
 
-        self.log.info("A derived secret that has received coins is never replaced")
-        node.createwallet("used_derived")
-        used = node.get_wallet_rpc("used_derived")
-        self.pay(miner, used.getnewaddress(), 1)
-        assert_raises_rpc_error(-4, "different post-quantum secret", used.importpqsecret, exported["secret"])
-        self.log.info("...nor one that only found its keys used on chain (next indexes moved by the rescan)")
-        node.createwallet(wallet_name="used_restored", blank=True)
-        used_restored = node.get_wallet_rpc("used_restored")
-        assert all(r["success"] for r in used_restored.importdescriptors(self.descriptor_requests(used)))
-        assert_equal(used_restored.getbalance(), 1)
-        assert_raises_rpc_error(-4, "different post-quantum secret", used_restored.importpqsecret, exported["secret"])
-
     def test_encryption_keeps_secret(self):
-        self.log.info("encryptwallet keeps the post-quantum secret and warns: it is no longer derived from the new seed")
+        self.log.info("encryptwallet keeps the post-quantum secret (encrypted) and warns that it was not replaced")
         node = self.nodes[0]
-        node.createwallet("encrypt_later")
-        w = node.get_wallet_rpc("encrypt_later")
-        address = w.getnewaddress()
-        before = w.exportpqsecret()
-        assert_equal(w.getwalletinfo()["pq_secret_from_master"], True)
-        result = w.encryptwallet("pass")
-        assert "post-quantum keys were NOT replaced" in result
-        w.walletpassphrase("pass", 600)
-        assert_equal(w.exportpqsecret(), before)
-        assert w.getaddressinfo(address)["ismine"]
-        info = w.getwalletinfo()
-        assert_equal(info["pq_secret_from_master"], False)
-        assert "exportpqsecret" in info["pq_backup_warning"]
-        assert "exportpqsecret" in w.listdescriptors(True)["warning"]
+        for name, use in (("encrypt_later", True), ("encrypt_unused", False)):
+            node.createwallet(name)
+            w = node.get_wallet_rpc(name)
+            if use:
+                address = w.getnewaddress()
+            else:
+                w.keypoolrefill()  # creates the post-quantum keys, hands out no address
+            before = w.exportpqsecret()
+            result = w.encryptwallet("pass")
+            assert "post-quantum keys were NOT replaced" in result
+            # The secret is stored encrypted: the locked wallet cannot reveal it.
+            assert_raises_rpc_error(-13, "walletpassphrase", w.exportpqsecret)
+            w.walletpassphrase("pass", 600)
+            assert_equal(w.exportpqsecret(), before)
+            if use:
+                assert w.getaddressinfo(address)["ismine"]
+            info = w.getwalletinfo()
+            assert_equal(info["pq_secret_from_master"], False)
+            assert "exportpqsecret" in info["pq_backup_warning"]
+            assert "exportpqsecret" in w.listdescriptors(True)["warning"]
 
-        self.log.info("encryptwallet derives unused post-quantum keys again from the new master key")
-        node.createwallet("encrypt_unused")
-        w = node.get_wallet_rpc("encrypt_unused")
-        w.keypoolrefill()  # creates the post-quantum keys from the master key, hands out no address
-        before = w.exportpqsecret()
-        assert_equal((before["receive_index"], before["change_index"]), (0, 0))
-        assert_equal(w.getwalletinfo()["pq_secret_from_master"], True)
-        result = w.encryptwallet("pass")
-        assert "post-quantum" not in result
-        info = w.getwalletinfo()
-        assert_equal(info["pq_keys"], True)
-        assert_equal(info["pq_secret_from_master"], True)
-        assert "pq_backup_warning" not in info
-        w.walletpassphrase("pass", 600)
-        after = w.exportpqsecret()
-        assert before["secret"] != after["secret"]
-        assert before["fingerprint"] != after["fingerprint"]
-        assert "warning" not in w.listdescriptors(True)
-        self.log.info("...so a backup of the new master key restores them")
-        node.createwallet(wallet_name="encrypt_unused_restored", blank=True)
-        restored = node.get_wallet_rpc("encrypt_unused_restored")
-        assert all(r["success"] for r in restored.importdescriptors(self.descriptor_requests(w)))
-        assert_equal(restored.exportpqsecret()["secret"], after["secret"])
-        self.log.info("...and a payment to the first address after encryption is seen by the restored wallet")
-        miner = node.get_wallet_rpc(self.default_wallet_name)
+    def test_secret_from_master_of_earlier_build(self, miner):
+        if not self.is_sqlite_compiled() or not self.options.descriptors:
+            return
+        self.log.info("A wallet whose secret an earlier build derived from the master key still works, and warns")
+        node = self.nodes[0]
+        node.createwallet("derived_old")
+        w = node.get_wallet_rpc("derived_old")
         address = w.getnewaddress()
-        assert_equal(restored.getnewaddress(), address)
         self.pay(miner, address, 1)
+        node.unloadwallet("derived_old")
+        # The record "pqorigin" of the earlier builds: origin 1 (descriptor master) and the id of the master key.
+        path = os.path.join(node.datadir, self.chain, "wallets", "derived_old", "wallet.dat")
+        conn = sqlite3.connect(path)
+        conn.execute("INSERT INTO main VALUES (?, ?)", (bytes([8]) + b"pqorigin", bytes([1]) + bytes(range(20))))
+        conn.commit()
+        conn.close()
+        res = node.loadwallet("derived_old")
+        assert any("derived from its master private key" in x for x in res.get("warnings", [])), res
+        info = w.getwalletinfo()
+        assert_equal(info["pq_secret_from_master"], True)
+        assert "quantum attacker" in info["pq_secret_warning"]
+        assert "exportpqsecret" in info["pq_backup_warning"]
         assert_equal(w.getbalance(), 1)
-        assert_equal(restored.getbalance(), 1)
-
-        self.log.info("A wallet encrypted at creation derives its post-quantum keys from its (only) master key")
-        node.createwallet(wallet_name="encrypted_at_creation", passphrase="pass")
-        w = node.get_wallet_rpc("encrypted_at_creation")
-        w.walletpassphrase("pass", 600)
-        w.getnewaddress()
-        assert_equal(w.getwalletinfo()["pq_secret_from_master"], True)
+        assert w.getnewaddress().startswith(P2MR_PREFIX)
+        w.sendtoaddress(miner.getnewaddress(), 0.5)
+        self.generate(node, 1)
+        assert w.getbalance() < Decimal("0.5")
 
 
 if __name__ == '__main__':

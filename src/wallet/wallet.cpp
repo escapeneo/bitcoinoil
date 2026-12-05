@@ -499,10 +499,13 @@ std::shared_ptr<CWallet> CreateWallet(WalletContext& context, const std::string&
                         }
                     }
                 }
-                // BTCOIL-PQ-001: past PQHeight, derive the post-quantum keys from the new seed while the wallet is
-                // unlocked. Locked without them, the wallet could not tell itself from a restored backup and would
-                // ask for a rescan at its first unlock (PQKeysPendingUnlock); a new seed has no coins to find.
-                wallet->MaybeSetupDerivedPQKeys();
+                // BTCOIL-PQ-001: past PQHeight, create the (random) post-quantum keys while the wallet is unlocked,
+                // so that the locked wallet can hand out P2MR addresses.
+                if (wallet->IsPQActive()) {
+                    if (auto pq = wallet->GetOrCreatePQScriptPubKeyMan(); !pq) {
+                        wallet->WalletLogPrintf("Could not create the post-quantum keys: %s\n", util::ErrorString(pq).original);
+                    }
+                }
             }
 
             // Relock the wallet
@@ -642,8 +645,6 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase, bool accept_no_key
 
     {
         LOCK(cs_wallet);
-        // BTCOIL-PQ-001: whether this unlock lets the wallet derive the post-quantum keys it could not derive while locked.
-        const bool pq_keys_pending{PQKeysPendingUnlock()};
         for (const MasterKeyMap::value_type& pMasterKey : mapMasterKeys)
         {
             if(!crypter.SetKeyFromPassphrase(strWalletPassphrase, pMasterKey.second.vchSalt, pMasterKey.second.nDeriveIterations, pMasterKey.second.nDerivationMethod))
@@ -666,17 +667,6 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase, bool accept_no_key
                 // the keys with the secret now and record it (TopUp does both).
                 if (PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan(); pq && pq->NeedsKeysHash()) {
                     if (pq->TopUp()) WalletLogPrintf("Recorded the commitment to the post-quantum keys of this wallet.\n");
-                }
-                // BTCOIL-PQ-001: a locked wallet past PQHeight without post-quantum keys (for example an encrypted
-                // backup restored after the upgrade) derives them now. The scans so far could not see coins on
-                // them, so no P2MR address is handed out until a rescan from PQHeight (PQAddressBlockedByRescan).
-                if (pq_keys_pending) {
-                    MaybeSetupDerivedPQKeys();
-                    if (const PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan(); pq && pq->IsSetUp()) {
-                        m_pq_rescan_after_derive = true;
-                        WalletLogPrintf("Derived the post-quantum keys from the master key at unlock. Run rescanblockchain %d: P2MR coins of this wallet may be missing, and no P2MR address is handed out until then.\n",
-                                        Params().GetConsensus().PQHeight);
-                    }
                 }
 
                 return true;
@@ -1004,8 +994,6 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
                 }
             }
         }
-        // BTCOIL-PQ-001: post-quantum keys that never handed out an address follow the new master key.
-        MaybeRederivePQKeysForNewMaster();
         Lock();
 
         // Need to completely rewrite the wallet file; if we don't, bdb might keep
@@ -2563,7 +2551,6 @@ CWallet::ScanResult CWallet::ScanForWalletTransactions(const uint256& start_bloc
     // BTCOIL-PQ-001: an unlocked wallet derives post-quantum keys as the rescan finds used addresses, so this scan
     // resolves a gap left while the wallet was locked. (A wallet locked again during the scan sets it again.)
     if (PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan(); pq && !IsLocked()) pq->ClearRescanNeeded();
-    const bool pq_unlocked_at_start{WITH_LOCK(cs_wallet, const PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan(); return pq && pq->IsSetUp() && !IsLocked())};
     ShowProgress(strprintf("%s " + _("Rescanning…").translated, GetDisplayName()), 0); // show rescan progress in GUI as dialog or on splashscreen, if rescan required on startup (e.g. due to corruption)
     uint256 tip_hash = WITH_LOCK(cs_wallet, return GetLastBlockHash());
     uint256 end_hash = tip_hash;
@@ -2690,13 +2677,6 @@ CWallet::ScanResult CWallet::ScanForWalletTransactions(const uint256& start_bloc
         result.status = ScanResult::USER_ABORT;
     } else {
         WalletLogPrintf("Rescan completed in %15dms\n", Ticks<std::chrono::milliseconds>(reserver.now() - start_time));
-        // BTCOIL-PQ-001: keys derived at an unlock are now covered, if this scan started at or below PQHeight (no
-        // P2MR coin can be older) with the wallet unlocked from the start (pq_unlocked_at_start).
-        if (pq_unlocked_at_start && start_height <= Params().GetConsensus().PQHeight) {
-            LOCK(cs_wallet);
-            if (m_pq_rescan_after_derive) WalletLogPrintf("Post-quantum keys: the rescan from block %d covers the keys derived at unlock.\n", start_height);
-            m_pq_rescan_after_derive = false;
-        }
     }
     return result;
 }
@@ -3393,156 +3373,29 @@ util::Result<PQScriptPubKeyMan*> CWallet::GetOrCreatePQScriptPubKeyMan()
     if (IsLocked()) {
         return util::Error{_("Error: unlock the wallet first so that the post-quantum keys can be created.")};
     }
-    // Derived from the master key if the wallet has one that qualifies (see GetPQMasterKey); random otherwise.
-    std::optional<PQMasterKey> master{GetPQMasterKey(/*material=*/true)};
-    if (!master && GetPQMasterKey(/*material=*/false)) {
-        // The wallet has a qualifying master key but its private part could not be read. A random secret would
-        // not be restored by a backup of that key, and on a restore the coins of the derived keys would not
-        // be found: fail instead.
-        return util::Error{_("Error: the post-quantum keys must be derived from the wallet's master key, but its private key could not be read. Nothing was created.")};
-    }
+    // A random secret (GetStrongRandBytes), stored with the wallet's other private keys (encrypted if the wallet
+    // is). It is never derived from the master key: the master public key is in clear in the wallet file and in
+    // descriptor and xpub exports, and a quantum attacker who has it can compute the master private key.
     // The flag goes to disk first: if anything below is interrupted, older software still refuses the wallet.
     SetWalletFlag(WALLET_FLAG_PQ_KEYS);
     pq = &LoadPQScriptPubKeyMan();
-    if (master) {
-        const CKeyingMaterial secret{PQScriptPubKeyMan::DeriveSecretFromMaster(master->origin, master->material)};
-        if (!pq->SetupDerived(secret, master->origin, master->id)) {
-            return util::Error{_("Error: could not create the post-quantum keys.")};
-        }
-        WalletLogPrintf("Created post-quantum (P2MR) keys, derived from the wallet's %s: a backup of it restores them.\n",
-                        master->origin == PQSecretOrigin::HD_SEED ? "HD seed" : "master key (listdescriptors true)");
-        return pq;
-    }
     if (!pq->SetupGeneration()) {
         return util::Error{_("Error: could not create the post-quantum keys.")};
     }
-    WalletLogPrintf("Created post-quantum (P2MR) keys from a random secret (this wallet has no master key to derive them from). They are not covered by earlier backups: back up the wallet again, or use exportpqsecret.\n");
+    WalletLogPrintf("Created post-quantum (P2MR) keys from a random secret. They are not covered by earlier backups: back up the wallet again, or use exportpqsecret.\n");
     return pq;
 }
 
-namespace {
-bool IsValidExtKey(const CExtKey& key) { return key.key.IsValid(); }
-bool IsValidExtKey(const CExtPubKey& key) { return key.pubkey.IsValid(); }
-//! Wipe the secret parts of an extended private key in place. The key bytes live in secure memory, which is
-//! cleansed when it is released; the chain code is a plain member. (memory_cleanse over the whole object
-//! would zero the pointers of the key's vector instead, and leak its buffer.)
-void WipeExtKey(CExtKey& key)
-{
-    memory_cleanse(key.chaincode.begin(), key.chaincode.size());
-    key.key = CKey{};
-}
-void WipeExtKey(CExtPubKey&) {}
-
-/** The root of a descriptor string that is an extended key of depth 0 followed by a hardened derivation step.
- *  The string is cut into base58 words; the first that decodes as an extended key (private or public, as
- *  asked) is the root. Returns nullopt if there is none or it does not qualify. */
-template <typename ExtKey>
-std::optional<ExtKey> DescriptorMasterKey(const std::string& desc, ExtKey (*decode)(const std::string&))
-{
-    static constexpr std::string_view BASE58{"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"};
-    size_t pos{0};
-    while (pos < desc.size()) {
-        const size_t begin{desc.find_first_of(BASE58, pos)};
-        if (begin == std::string::npos) break;
-        size_t end{desc.find_first_not_of(BASE58, begin)};
-        if (end == std::string::npos) end = desc.size();
-        pos = end;
-        if (end - begin < 100) continue; // extended keys are 111 characters in base58
-        // The word is an xprv when the caller asks for private keys: wipe it before its heap buffer is freed.
-        std::string word{desc, begin, end - begin};
-        std::optional<ExtKey> key{decode(word)};
-        memory_cleanse(word.data(), word.size());
-        if (!IsValidExtKey(*key)) {
-            WipeExtKey(*key);
-            continue;
-        }
-        // The first step below the root must be hardened: an exposed non-hardened child key, with the chain
-        // code of its parent, leads back to the parent private key.
-        bool qualifies{key->nDepth == 0 && end < desc.size() && desc[end] == '/'};
-        if (qualifies) {
-            const size_t step_end{desc.find_first_of("/),", end + 1)};
-            const std::string step{desc.substr(end + 1, step_end == std::string::npos ? std::string::npos : step_end - end - 1)};
-            qualifies = step.size() >= 2 && (step.back() == 'h' || step.back() == 'H' || step.back() == '\'');
-        }
-        if (!qualifies) {
-            WipeExtKey(*key);
-            return std::nullopt;
-        }
-        return key;
-    }
-    return std::nullopt;
-}
-} // namespace
-
-std::optional<CWallet::PQMasterKey> CWallet::GetPQMasterKey(bool material) const
-{
-    AssertLockHeld(cs_wallet);
-    if (IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) return std::nullopt;
-    if (IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
-        for (const OutputType type : {OutputType::BECH32, OutputType::BECH32M, OutputType::P2SH_SEGWIT, OutputType::LEGACY}) {
-            const auto* desc_man = dynamic_cast<const DescriptorScriptPubKeyMan*>(GetScriptPubKeyMan(type, /*internal=*/false));
-            if (!desc_man) continue;
-            // The first active one decides: never fall back to another descriptor when this one is locked.
-            PQMasterKey result{PQSecretOrigin::DESCRIPTOR_MASTER, {}, {}};
-            if (material) {
-                std::string desc;
-                if (!desc_man->GetDescriptorString(desc, /*priv=*/true)) return std::nullopt;
-                auto key{DescriptorMasterKey<CExtKey>(desc, [](const std::string& s) { return DecodeExtKey(s); })};
-                memory_cleanse(desc.data(), desc.size());
-                if (!key) return std::nullopt;
-                result.id = key->key.GetPubKey().GetID();
-                result.material.assign(key->chaincode.begin(), key->chaincode.end());
-                result.material.insert(result.material.end(), key->key.begin(), key->key.end());
-                WipeExtKey(*key); // in place: no copy of the master key is made
-            } else {
-                std::string desc;
-                {
-                    LOCK(desc_man->cs_desc_man);
-                    desc = desc_man->GetWalletDescriptor().descriptor->ToString();
-                }
-                const auto key{DescriptorMasterKey<CExtPubKey>(desc, [](const std::string& s) { return DecodeExtPubKey(s); })};
-                if (!key) return std::nullopt;
-                result.id = key->pubkey.GetID();
-            }
-            return result;
-        }
-        return std::nullopt;
-    }
-    const LegacyScriptPubKeyMan* legacy = GetLegacyScriptPubKeyMan();
-    if (!legacy || !legacy->IsHDEnabled()) return std::nullopt;
-    PQMasterKey result{PQSecretOrigin::HD_SEED, legacy->GetHDChain().seed_id, {}};
-    if (material) {
-        CKey seed;
-        if (!legacy->GetKey(result.id, seed)) return std::nullopt;
-        result.material.assign(seed.begin(), seed.end());
-    }
-    return result;
-}
-
-bool CWallet::PQSecretFromCurrentMaster() const
+bool CWallet::PQSecretFromMaster() const
 {
     AssertLockHeld(cs_wallet);
     const PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
-    if (!pq || !pq->IsSetUp()) return false;
-    CKeyID origin_id;
-    const PQSecretOrigin origin{pq->GetOrigin(&origin_id)};
-    if (origin == PQSecretOrigin::NONE) return false;
-    const auto master{GetPQMasterKey(/*material=*/false)};
-    return master && master->origin == origin && master->id == origin_id;
+    return pq && pq->IsSetUp() && pq->GetOrigin() != PQSecretOrigin::NONE;
 }
 
-void CWallet::MaybeSetupDerivedPQKeys()
+bilingual_str CWallet::PQSecretFromMasterWarning()
 {
-    AssertLockHeld(cs_wallet);
-    const PQScriptPubKeyMan* existing = GetPQScriptPubKeyMan();
-    if (existing && existing->HasAnyState()) return;
-    if (IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS) || IsLocked()) return;
-    // Only once the upgrade is active: before it the wallet hands out no P2MR address, so no coin can be on one,
-    // and the keys derived later from the same master are the same keys.
-    if (!IsPQActive()) return;
-    if (!GetPQMasterKey(/*material=*/false)) return;
-    auto pq = GetOrCreatePQScriptPubKeyMan();
-    if (!pq) WalletLogPrintf("Could not create the post-quantum keys from the imported master key: %s\n", util::ErrorString(pq).original);
+    return _("The post-quantum secret of this wallet was derived from its master private key by an earlier test build. The master public key is stored in clear in the wallet file and in descriptor and xpub exports: a quantum attacker who has it can compute the secret and spend every P2MR coin of this wallet. Create a new wallet and move the coins to it.");
 }
 
 bool CWallet::PQKeysSeenOnChain(const PQScriptPubKeyMan& pq) const
@@ -3556,72 +3409,11 @@ bool CWallet::PQKeysSeenOnChain(const PQScriptPubKeyMan& pq) const
     return false;
 }
 
-bool CWallet::MaybeRederivePQKeysForNewMaster()
-{
-    AssertLockHeld(cs_wallet);
-    PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
-    if (!pq || !pq->IsSetUp() || IsLocked()) return false;
-    if (pq->GetOrigin() == PQSecretOrigin::NONE) return false; // random or imported: never replaced
-    if (PQSecretFromCurrentMaster()) return false;              // the master key did not change
-    // The same "never used" rule as importpqsecret's exception: no address handed out, nothing seen on chain.
-    if (pq->GetNextIndex(PQScriptPubKeyMan::ACCOUNT_RECEIVE) != 0 || pq->GetNextIndex(PQScriptPubKeyMan::ACCOUNT_CHANGE) != 0) return false;
-    if (PQKeysSeenOnChain(*pq)) return false;
-    const std::optional<PQMasterKey> master{GetPQMasterKey(/*material=*/true)};
-    if (!master) return false;
-    const CKeyingMaterial secret{PQScriptPubKeyMan::DeriveSecretFromMaster(master->origin, master->material)};
-    if (!pq->ReplaceUnusedDerived(secret, master->origin, master->id)) {
-        WalletLogPrintf("Could not derive the unused post-quantum keys again from the new master key; the old ones are kept.\n");
-        return false;
-    }
-    WalletLogPrintf("Replaced the unused post-quantum keys by keys derived from the new master key.\n");
-    return true;
-}
-
-bool CWallet::PQKeysPendingUnlock() const
-{
-    AssertLockHeld(cs_wallet);
-    const PQScriptPubKeyMan* existing = GetPQScriptPubKeyMan();
-    if (existing && existing->HasAnyState()) return false;
-    if (IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS) || !IsLocked() || !IsPQActive()) return false;
-    return GetPQMasterKey(/*material=*/false).has_value();
-}
-
 bool CWallet::PQRescanNeeded() const
 {
     AssertLockHeld(cs_wallet);
-    if (m_pq_rescan_after_derive || PQKeysPendingUnlock()) return true;
     const PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
     return pq && pq->IsSetUp() && pq->RescanNeeded();
-}
-
-void CWallet::MaybeRescanAfterPQDerive()
-{
-    AssertLockNotHeld(cs_wallet);
-    const int pq_height{Params().GetConsensus().PQHeight};
-    uint256 start_block;
-    {
-        LOCK(cs_wallet);
-        if (!m_pq_rescan_after_derive || IsLocked()) return;
-        const int tip_height{GetLastBlockHeight()};
-        if (tip_height < pq_height) {
-            m_pq_rescan_after_derive = false; // no block at or past PQHeight: nothing to find
-            return;
-        }
-        if (tip_height - pq_height + 1 > PQ_AUTO_RESCAN_BLOCKS) return;
-        if (!chain().findAncestorByHeight(GetLastBlockHash(), pq_height, FoundBlock().hash(start_block))) return;
-    }
-    WalletRescanReserver reserver(*this);
-    if (!reserver.reserve()) return;
-    WalletLogPrintf("Post-quantum keys derived at unlock: rescanning from block %d.\n", pq_height);
-    ScanForWalletTransactions(start_block, pq_height, /*max_height=*/{}, reserver, /*fUpdate=*/true, /*save_progress=*/false);
-}
-
-std::optional<bilingual_str> CWallet::PQAddressBlockedByRescan() const
-{
-    AssertLockHeld(cs_wallet);
-    if (!m_pq_rescan_after_derive) return std::nullopt;
-    return strprintf(_("Error: the post-quantum keys of this wallet were just derived from its master key. Run rescanblockchain %d first: one of their addresses may already have received coins, and it must not be handed out again."),
-                     Params().GetConsensus().PQHeight);
 }
 
 std::optional<bilingual_str> CWallet::ImportPQSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change)
@@ -3691,7 +3483,6 @@ util::Result<CTxDestination> CWallet::GetNewPQDestination(const std::string labe
 util::Result<CTxDestination> CWallet::NewPQDestination(const std::string& label)
 {
     AssertLockHeld(cs_wallet);
-    if (auto error = PQAddressBlockedByRescan()) return util::Error{*error};
     auto pq = GetOrCreatePQScriptPubKeyMan();
     if (!pq) return util::Error{util::ErrorString(pq)};
     auto op_dest = (*pq)->GetNewDestination(OutputType::UNKNOWN);
@@ -4313,6 +4104,13 @@ std::shared_ptr<CWallet> CWallet::Create(WalletContext& context, const std::stri
         }
     }
 
+    // BTCOIL-PQ-001: a post-quantum secret that an earlier test build derived from the master key is not safe
+    // against the attacker it is meant for (the master public key is in clear).
+    if (WITH_LOCK(walletInstance->cs_wallet, return walletInstance->PQSecretFromMaster())) {
+        walletInstance->WalletLogPrintf("WARNING: %s\n", CWallet::PQSecretFromMasterWarning().original);
+        warnings.push_back(CWallet::PQSecretFromMasterWarning());
+    }
+
     if (!args.GetArg("-addresstype", "").empty()) {
         std::optional<OutputType> parsed = ParseOutputType(args.GetArg("-addresstype", ""));
         if (!parsed) {
@@ -4567,15 +4365,6 @@ bool CWallet::AttachChain(const std::shared_ptr<CWallet>& walletInstance, interf
                         "node sync reaches height %s"), block_height);
                 return false;
             }
-        }
-
-        // BTCOIL-PQ-001: a wallet restored from a backup taken before it had post-quantum keys derives them from its
-        // master key now, before the rescan, so that the rescan finds its P2MR coins. (Not if it is encrypted, so
-        // locked: getwalletinfo shows pq_rescan_needed, and the first unlock derives the keys; see
-        // PQKeysPendingUnlock and MaybeRescanAfterPQDerive.)
-        {
-            LOCK(walletInstance->cs_wallet);
-            walletInstance->MaybeSetupDerivedPQKeys();
         }
 
         chain.initMessage(_("Rescanning…").translated);

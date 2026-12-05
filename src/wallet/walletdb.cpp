@@ -314,11 +314,6 @@ bool WalletBatch::WritePQKeysHash(const uint256& hash)
     return WriteIC(DBKeys::PQ_KEYSHASH, hash);
 }
 
-bool WalletBatch::WritePQOrigin(uint8_t origin, const CKeyID& master_id)
-{
-    return WriteIC(DBKeys::PQ_ORIGIN, std::make_pair(origin, master_id));
-}
-
 bool WalletBatch::ErasePQKey(uint32_t account, uint32_t index)
 {
     return EraseIC(std::make_pair(DBKeys::PQ_KEY, std::make_pair(account, index)));

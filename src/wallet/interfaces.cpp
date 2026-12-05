@@ -557,11 +557,6 @@ public:
     bool hasExternalSigner() override { return m_wallet->IsWalletFlagSet(WALLET_FLAG_EXTERNAL_SIGNER); }
     bool privateKeysDisabled() override { return m_wallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS); }
     bool hasPQKeys() override { return m_wallet->IsWalletFlagSet(WALLET_FLAG_PQ_KEYS); }
-    bool pqSecretFromMaster() override
-    {
-        LOCK(m_wallet->cs_wallet);
-        return m_wallet->PQSecretFromCurrentMaster();
-    }
     bool isPQActive() override
     {
         LOCK(m_wallet->cs_wallet);

@@ -14,7 +14,6 @@ util::Result<CTxDestination> ReserveDestination::GetReservedDestination(bool int
     if (type != OutputType::MWEB && pwallet->IsPQActive()) {
         // BTCOIL-PQ-001: from PQHeight every new receive and change address is post-quantum (P2MR).
         // The keys may have to be created here, which writes to the wallet (as TopUp below does too).
-        if (auto error = WITH_LOCK(pwallet->cs_wallet, return pwallet->PQAddressBlockedByRescan())) return util::Error{*error};
         auto pq = const_cast<CWallet*>(pwallet)->GetOrCreatePQScriptPubKeyMan();
         if (!pq) return util::Error{util::ErrorString(pq)};
         m_spk_man = *pq;

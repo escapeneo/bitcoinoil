@@ -4,7 +4,6 @@
 
 #include <wallet/pqscriptpubkeyman.h>
 
-#include <crypto/hmac_sha512.h>
 #include <hash.h>
 #include <logging.h>
 #include <random.h>
@@ -135,36 +134,6 @@ bool PQScriptPubKeyMan::SetupGeneration(bool)
     return SetupFromSecret(secret, 0, 0);
 }
 
-bool PQScriptPubKeyMan::SetupDerived(const CKeyingMaterial& secret, PQSecretOrigin origin, const CKeyID& master_id)
-{
-    LOCK(cs_pq);
-    if (origin == PQSecretOrigin::NONE) return false;
-    return SetupFromSecret(secret, 0, 0, origin, master_id);
-}
-
-bool PQScriptPubKeyMan::ReplaceUnusedDerived(const CKeyingMaterial& secret, PQSecretOrigin origin, const CKeyID& master_id)
-{
-    LOCK(cs_pq);
-    if (origin == PQSecretOrigin::NONE || m_origin == PQSecretOrigin::NONE) return false;
-    if (!m_have_check_pubkey || m_next[ACCOUNT_RECEIVE] != 0 || m_next[ACCOUNT_CHANGE] != 0) return false;
-    return SetupFromSecret(secret, 0, 0, origin, master_id, /*replace=*/true);
-}
-
-CKeyingMaterial PQScriptPubKeyMan::DeriveSecretFromMaster(PQSecretOrigin origin, Span<const unsigned char> material)
-{
-    // Same key as p2mr::DeriveKey, different message: that one starts with a 32-byte secret and is 40 bytes
-    // long, this one starts with a fixed label.
-    static constexpr std::string_view TAG{"BTCO-PQ-SLHDSA-v1"};
-    static constexpr std::string_view LABEL{"wallet secret"};
-    const unsigned char kind{static_cast<unsigned char>(origin)};
-    CKeyingMaterial out(CHMAC_SHA512::OUTPUT_SIZE);
-    CHMAC_SHA512 hmac(reinterpret_cast<const unsigned char*>(TAG.data()), TAG.size());
-    hmac.Write(reinterpret_cast<const unsigned char*>(LABEL.data()), LABEL.size()).Write(&kind, 1).Write(material.data(), material.size()).Finalize(out.data());
-    memory_cleanse(&hmac, sizeof(hmac)); // it buffers the material and has no cleansing destructor
-    out.resize(SECRET_SIZE);              // secure allocator: the dropped half is not reachable any more
-    return out;
-}
-
 PQSecretOrigin PQScriptPubKeyMan::GetOrigin(CKeyID* master_id) const
 {
     LOCK(cs_pq);
@@ -181,12 +150,10 @@ bool PQScriptPubKeyMan::LoadOrigin(uint8_t origin, const CKeyID& master_id)
     return true;
 }
 
-bool PQScriptPubKeyMan::SetupFromSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change,
-                                        PQSecretOrigin origin, const CKeyID& master_id, bool replace)
+bool PQScriptPubKeyMan::SetupFromSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change, bool replace)
 {
     // Never generate over existing records: a secret that exists, even with other records missing or
-    // damaged, may still be needed to recover funds. (ImportSecret's and ReplaceUnusedDerived's exceptions pass
-    // `replace`.)
+    // damaged, may still be needed to recover funds. (ImportSecret's exception passes `replace`.)
     if (HasAnyState() != replace) return false;
     if (secret.size() != SECRET_SIZE) return false;
     if (m_storage.IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) return false;
@@ -224,7 +191,6 @@ bool PQScriptPubKeyMan::SetupFromSecret(const CKeyingMaterial& secret, uint32_t 
         ok = ok && batch.WritePQKey(id.first, id.second, std::vector<unsigned char>(pk.begin(), pk.end()));
     }
     ok = ok && batch.WritePQNextIndex(ACCOUNT_RECEIVE, next[ACCOUNT_RECEIVE]) && batch.WritePQNextIndex(ACCOUNT_CHANGE, next[ACCOUNT_CHANGE]);
-    if (origin != PQSecretOrigin::NONE) ok = ok && batch.WritePQOrigin(static_cast<uint8_t>(origin), master_id);
     {
         // Commitment to exactly these keys (see ComputeKeysHash), so that a locked wallet can hand them out.
         HashWriter hasher{};
@@ -267,8 +233,8 @@ bool PQScriptPubKeyMan::SetupFromSecret(const CKeyingMaterial& secret, uint32_t 
     for (const auto& [id, pk] : keys) AddKey(id.first, id.second, pk);
     m_next[ACCOUNT_RECEIVE] = next[ACCOUNT_RECEIVE];
     m_next[ACCOUNT_CHANGE] = next[ACCOUNT_CHANGE];
-    m_origin = origin;
-    m_origin_master_id = master_id;
+    m_origin = PQSecretOrigin::NONE; // generated or imported here: never derived from the master key
+    m_origin_master_id = CKeyID{};
     m_unissued_keys_verified = true;
     m_keys_authentic = true;
     return true;
@@ -384,7 +350,7 @@ std::optional<bilingual_str> PQScriptPubKeyMan::ImportSecret(const CKeyingMateri
         // into a blank wallet creates such keys from the new master of a wallet encrypted after it got its keys;
         // the coins are on the keys of the old secret.)
         if (m_origin != PQSecretOrigin::NONE && m_next[ACCOUNT_RECEIVE] == 0 && m_next[ACCOUNT_CHANGE] == 0 && !seen_on_chain) {
-            if (!SetupFromSecret(secret, next_receive, next_change, PQSecretOrigin::NONE, {}, /*replace=*/true)) {
+            if (!SetupFromSecret(secret, next_receive, next_change, /*replace=*/true)) {
                 return _("Error: could not store the post-quantum secret.");
             }
             LogPrintf("Replaced the unused post-quantum secret derived from the wallet's master key with the imported one.\n");
