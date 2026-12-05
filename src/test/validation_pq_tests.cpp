@@ -430,6 +430,15 @@ BOOST_AUTO_TEST_CASE(pq_schedule_sanity)
     const int min_gap = COINBASE_MATURITY + int{Consensus::Params::PQ_MIN_BLOCKS_AFTER_MATURITY};
     p.PQECOffHeight = 2000 + min_gap;
     BOOST_CHECK(p.IsPQScheduleSane(COINBASE_MATURITY));
+    // Segwit must be active at PQHeight (P2MR is a witness program): the same height is enough, one block
+    // later or never is not.
+    p.SegwitHeight = 1000;
+    BOOST_CHECK(p.IsPQScheduleSane(COINBASE_MATURITY));
+    p.SegwitHeight = 1001;
+    BOOST_CHECK(!p.IsPQScheduleSane(COINBASE_MATURITY));
+    p.SegwitHeight = std::numeric_limits<int>::max();
+    BOOST_CHECK(!p.IsPQScheduleSane(COINBASE_MATURITY));
+    p.SegwitHeight = 0;
     p.PQECOffHeight = 2000 + min_gap - 1;
     BOOST_CHECK(!p.IsPQScheduleSane(COINBASE_MATURITY));
     p.PQECOffHeight = 2000 + COINBASE_MATURITY; // matures in the very block that freezes it
@@ -445,6 +454,14 @@ BOOST_AUTO_TEST_CASE(pq_schedule_sanity)
     p.PQPhaseAHeight = 500000 + 2016;
     p.PQECOffHeight = 500000 + 6720;
     BOOST_CHECK(p.IsPQScheduleSane(COINBASE_MATURITY));
+    BOOST_CHECK_EQUAL(Consensus::Params::PQ_DEFAULT_PHASE_A_DELAY, 2016);
+    BOOST_CHECK_EQUAL(Consensus::Params::PQ_DEFAULT_EC_OFF_DELAY, 6720);
+    BOOST_CHECK_EQUAL(Consensus::Params::PQ_PRE_ACTIVATION_GUARD, 720);
+    // The default delays from any PQHeight at or past segwit give a sane schedule, with room to spare.
+    p.PQPhaseAHeight = p.PQHeight + Consensus::Params::PQ_DEFAULT_PHASE_A_DELAY;
+    p.PQECOffHeight = p.PQHeight + Consensus::Params::PQ_DEFAULT_EC_OFF_DELAY;
+    BOOST_CHECK(p.IsPQScheduleSane(COINBASE_MATURITY));
+    BOOST_CHECK_GE(p.PQECOffHeight - p.PQPhaseAHeight, min_gap);
     // The live networks pass the check (it is also asserted when their parameters are built).
     BOOST_CHECK(CChainParams::Main()->GetConsensus().IsPQScheduleSane(COINBASE_MATURITY));
     BOOST_CHECK(CChainParams::TestNet()->GetConsensus().IsPQScheduleSane(COINBASE_MATURITY));
