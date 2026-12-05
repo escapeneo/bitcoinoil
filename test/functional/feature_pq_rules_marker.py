@@ -10,7 +10,9 @@ the guard window). Without the marker:
 - tip in the guard window (below PQHeight): the blocks from the first rule height are read and checked
   against the guard rule; clean, the marker is written; a violation refuses the start (restart with -reindex);
 - tip at or past PQHeight: mainnet and testnet refuse to start (-reindex); regtest only warns, so that tests
-  can change the schedule of an existing chain.
+  can change the schedule of an existing chain. A start that only warns does not write the marker.
+The marker records the schedule (PQHeight, Phase A, switch-off, guard window). Under another schedule it counts
+as missing.
 """
 import re
 
@@ -21,6 +23,7 @@ from test_framework.util import assert_equal
 
 WARNING = "already has blocks from height 1, where post-quantum rules apply"
 CHECKED = "Post-quantum rules: blocks 1 to 50 follow them"
+STALE = "Post-quantum rules: the marker was written for PQHeight"
 
 
 class PQRulesMarkerTest(BitcoinOilTestFramework):
@@ -43,8 +46,8 @@ class PQRulesMarkerTest(BitcoinOilTestFramework):
         self.generate(old, 50, sync_fun=self.no_op)
         with self.nodes[0].assert_debug_log(expected_msgs=[WARNING]):
             self.restart_node(0, extra_args=["-pqheight=40"])
-        self.log.info("...once: the marker is written")
-        with self.nodes[0].assert_debug_log(expected_msgs=[], unexpected_msgs=[WARNING]):
+        self.log.info("...and again at the next start: a start that only warns does not write the marker")
+        with self.nodes[0].assert_debug_log(expected_msgs=[WARNING]):
             self.restart_node(0, extra_args=["-pqheight=40"])
 
         self.log.info("Tip in the guard window, below PQHeight: the blocks are checked instead of a reindex")
@@ -54,6 +57,15 @@ class PQRulesMarkerTest(BitcoinOilTestFramework):
             self.restart_node(2, extra_args=["-pqheight=100"])
         with self.nodes[2].assert_debug_log(expected_msgs=[], unexpected_msgs=[WARNING, "Post-quantum rules: checking"]):
             self.restart_node(2, extra_args=["-pqheight=100"])
+
+        self.log.info("Another schedule: the marker counts as missing, the window is checked again")
+        with self.nodes[2].assert_debug_log(expected_msgs=[STALE + " 100, Phase A 2116", CHECKED], unexpected_msgs=[WARNING]):
+            self.restart_node(2, extra_args=["-pqheight=100", "-pqphaseadelay=3000"])
+        with self.nodes[2].assert_debug_log(expected_msgs=[], unexpected_msgs=[STALE, "Post-quantum rules: checking"]):
+            self.restart_node(2, extra_args=["-pqheight=100", "-pqphaseadelay=3000"])
+        self.log.info("...and a schedule whose PQHeight the chain has passed asks for a reindex (regtest: a warning)")
+        with self.nodes[2].assert_debug_log(expected_msgs=[STALE, WARNING]):
+            self.restart_node(2, extra_args=["-pqheight=40"])
 
         self.log.info("A reindex validates every block again and writes the marker")
         with self.nodes[2].assert_debug_log(expected_msgs=[], unexpected_msgs=[WARNING]):

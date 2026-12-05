@@ -329,6 +329,16 @@ bool CBlockTreeDB::ReadFlag(const std::string &name, bool &fValue) {
     return true;
 }
 
+bool CBlockTreeDB::WritePQRulesSchedule(const std::vector<int32_t>& schedule)
+{
+    return Write(std::make_pair(DB_FLAG, std::string{"pqrules_schedule"}), schedule);
+}
+
+bool CBlockTreeDB::ReadPQRulesSchedule(std::vector<int32_t>& schedule)
+{
+    return Read(std::make_pair(DB_FLAG, std::string{"pqrules_schedule"}), schedule);
+}
+
 bool CBlockTreeDB::LoadBlockIndexGuts(const Consensus::Params& consensusParams, std::function<CBlockIndex*(const uint256&)> insertBlockIndex)
 {
     AssertLockHeld(::cs_main);

@@ -158,11 +158,26 @@ static ChainstateLoadResult CompleteChainstateInitialization(
     // marker). A node upgraded only after that height may have accepted blocks the rules forbid. Below
     // PQHeight the only rule is the guard window's, which needs nothing but the block: those blocks are
     // checked here. From PQHeight on (UTXO-dependent rules) the node must reindex.
+    // The marker records the schedule it was written for (PQHeight, Phase A, switch-off, guard window). Under
+    // another schedule (an earlier test build, or other -pqheight/-pqphaseadelay/-pqecoffdelay) the blocks
+    // were checked against other heights: the marker counts as missing. A start that only warns (regtest past
+    // PQHeight) does not write it.
     if (const int first_rule_height{chainman.GetConsensus().PQFirstRuleHeight()}; first_rule_height != std::numeric_limits<int>::max()) {
+        const Consensus::Params& consensus{chainman.GetConsensus()};
+        const std::vector<int32_t> schedule{consensus.PQHeight, consensus.PQPhaseAHeight, consensus.PQECOffHeight, Consensus::Params::PQ_PRE_ACTIVATION_GUARD};
         bool pq_rules_enforced{false};
         pblocktree->ReadFlag("pqrules", pq_rules_enforced);
+        if (pq_rules_enforced) {
+            std::vector<int32_t> stored;
+            if (!pblocktree->ReadPQRulesSchedule(stored) || stored != schedule) {
+                LogPrintf("Post-quantum rules: the marker was written for %s, not for the current schedule (PQHeight %d, Phase A %d, switch-off %d, guard %d): treated as missing\n",
+                          stored.size() == 4 ? strprintf("PQHeight %d, Phase A %d, switch-off %d, guard %d", stored[0], stored[1], stored[2], stored[3]) : std::string{"an unrecorded schedule"},
+                          schedule[0], schedule[1], schedule[2], schedule[3]);
+                pq_rules_enforced = false;
+            }
+        }
         if (!pq_rules_enforced) {
-            const Consensus::Params& consensus{chainman.GetConsensus()};
+            bool validated{true};
             const CBlockIndex* tip{chainman.ActiveChain().Tip()};
             if (tip && tip->nHeight >= first_rule_height && !options.reindex && !options.reindex_chainstate) {
                 if (tip->nHeight < consensus.PQHeight) {
@@ -188,9 +203,10 @@ static ChainstateLoadResult CompleteChainstateInitialization(
                     return {ChainstateLoadStatus::FAILURE, strprintf(_("This node was upgraded after block %d, where the post-quantum rules start to apply, so the blocks it accepted since then were not checked against them. Please restart with -reindex."), first_rule_height)};
                 } else {
                     LogPrintf("Warning: this regtest chain already has blocks from height %d, where post-quantum rules apply; they were not validated against them.\n", first_rule_height);
+                    validated = false;
                 }
             }
-            if (!pblocktree->WriteFlag("pqrules", true)) {
+            if (validated && (!pblocktree->WritePQRulesSchedule(schedule) || !pblocktree->WriteFlag("pqrules", true))) {
                 return {ChainstateLoadStatus::FAILURE, _("Error writing to the block database")};
             }
         }

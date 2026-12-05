@@ -107,6 +107,9 @@ public:
     void ReadReindexing(bool &fReindexing);
     bool WriteFlag(const std::string &name, bool fValue);
     bool ReadFlag(const std::string &name, bool &fValue);
+    //! BTCOIL-PQ-001: the post-quantum schedule the "pqrules" marker was written for (see LoadChainstate).
+    bool WritePQRulesSchedule(const std::vector<int32_t>& schedule);
+    bool ReadPQRulesSchedule(std::vector<int32_t>& schedule);
     bool LoadBlockIndexGuts(const Consensus::Params& consensusParams, std::function<CBlockIndex*(const uint256&)> insertBlockIndex)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 };
