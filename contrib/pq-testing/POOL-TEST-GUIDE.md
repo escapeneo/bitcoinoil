@@ -25,6 +25,7 @@ Other things to check:
 - Miners need new `btco1z…` payout addresses before Phase A.
 - **Backups:** post-quantum keys come from a new random secret that old wallet backups do not contain. Back up the pool wallet again after its first `btco1z…` address (`backupwallet`), and keep `exportpqsecret` output as a second copy. See step 4b.
 - **Encrypted (locked) pool wallets keep working:** `getauxblock` and `getnewaddress` hand out `btco1z…` addresses while the wallet is locked, as long as the wallet was unlocked once after its post-quantum keys were created. Wallets from rc2 test builds are accepted too.
+- **Multisig and time locks:** after EC-off only single-key `btco1z…` coins can be spent; there is no post-quantum multisig. If pool funds sit in a multisig or time-locked wallet, move them to a single-key `btco1z…` address before EC-off.
 - **MWEB is paused at PQHeight.** If the pool wallet holds MWEB coins, move them out before EC-off; after PQHeight they can only go to a `btco1z…` address.
 
 On regtest all three stages are shortened to a few blocks, so you can see everything in minutes.
