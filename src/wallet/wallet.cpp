@@ -2593,11 +2593,13 @@ CWallet::ScanResult CWallet::ScanForWalletTransactions(const uint256& start_bloc
     // during the scan sets it again). The keys are topped up first: an earlier locked scan may have moved the
     // counters past the stored keys.
     std::optional<uint64_t> pq_rescan_token;
+    std::pair<uint32_t, uint32_t> pq_next_at_start{0, 0};
     {
         LOCK(cs_wallet);
         if (PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan(); pq && pq->IsSetUp() && !IsLocked()) {
             if (!pq->TopUp()) WalletLogPrintf("Post-quantum keys: could not top up the keys before the rescan.\n");
             pq_rescan_token = pq->StartRescan();
+            pq_next_at_start = {pq->GetNextIndex(PQScriptPubKeyMan::ACCOUNT_RECEIVE), pq->GetNextIndex(PQScriptPubKeyMan::ACCOUNT_CHANGE)};
         }
     }
     ShowProgress(strprintf("%s " + _("Rescanning…").translated, GetDisplayName()), 0); // show rescan progress in GUI as dialog or on splashscreen, if rescan required on startup (e.g. due to corruption)
@@ -2727,6 +2729,21 @@ CWallet::ScanResult CWallet::ScanForWalletTransactions(const uint256& start_bloc
         result.status = ScanResult::USER_ABORT;
     } else {
         WalletLogPrintf("Rescan completed in %15dms\n", Ticks<std::chrono::milliseconds>(reserver.now() - start_time));
+        if (pq_rescan_token && result.status == ScanResult::SUCCESS) {
+            // BTCOIL-PQ-001: addresses found in use extend the post-quantum keys as the scan goes. An earlier block
+            // may pay one of the keys added later (addresses are not always paid in the order they were handed
+            // out): scan the same blocks again until a pass finds no new address in use.
+            bool extended{false};
+            {
+                LOCK(cs_wallet);
+                const PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
+                extended = pq && !IsLocked() && std::make_pair(pq->GetNextIndex(PQScriptPubKeyMan::ACCOUNT_RECEIVE), pq->GetNextIndex(PQScriptPubKeyMan::ACCOUNT_CHANGE)) != pq_next_at_start;
+            }
+            if (extended) {
+                WalletLogPrintf("Post-quantum keys: addresses in use were found and more keys derived; scanning again from block %s.\n", start_block.ToString());
+                return ScanForWalletTransactions(start_block, start_height, max_height, reserver, fUpdate, save_progress);
+            }
+        }
         if (pq_rescan_token && result.status == ScanResult::SUCCESS && !max_height && start_height <= Params().GetConsensus().PQHeight) {
             LOCK(cs_wallet);
             PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();

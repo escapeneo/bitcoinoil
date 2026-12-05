@@ -263,6 +263,21 @@ class PQBackupTest(BitcoinOilTestFramework):
         # The next new address does not reuse one that was found used.
         assert restored.getnewaddress() not in addresses[:46]
 
+        self.log.info("A rescan finds a payment beyond the keys that only a later payment extends them to")
+        node.createwallet("ooo_src")
+        ooo_src = node.get_wallet_rpc("ooo_src")
+        handed_out = [ooo_src.getnewaddress() for _ in range(LOOKAHEAD + 6)]
+        secret = ooo_src.exportpqsecret()
+        start = node.getblockcount() + 1
+        self.pay(miner, handed_out[LOOKAHEAD + 5], 5)  # paid first, beyond the keys a restored copy starts with
+        self.pay(miner, handed_out[5], 7)  # paid later, within them: the keys are extended past the first one
+        node.createwallet(wallet_name="ooo_restored", blank=True)
+        ooo_restored = node.get_wallet_rpc("ooo_restored")
+        ooo_restored.importpqsecret(secret["secret"], 0, 0, False, secret["fingerprint"])
+        with node.assert_debug_log(["scanning again from block"]):
+            ooo_restored.rescanblockchain(start)
+        assert_equal(ooo_restored.getbalance(), 12)
+
     def test_restore_locked(self, miner):
         self.log.info("An encrypted wallet restored while locked warns that it could not derive keys ahead")
         node = self.nodes[0]
