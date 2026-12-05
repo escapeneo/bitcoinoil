@@ -10,10 +10,10 @@ New output type **P2MR** (BIP 360, witness version 2). Spends are signed with SL
 
 | Stage | When (mainnet) | What changes |
 |---|---|---|
-| 0. Guard window | the 1,440 blocks before PQHeight | No block may create a P2MR output (`pq-output-premature`). Upgrade before this window: a node that first starts this release with its tip already inside it (or later) refuses to start until restarted with `-reindex` (regtest only logs a warning). |
+| 0. Guard window | the 720 blocks before PQHeight (~3 days) | No block may create a P2MR output (`pq-output-premature`). Upgrade before this window if you can. A node that first starts this release with its tip inside the window checks the blocks of the window at start-up (a few seconds) and continues; if one of them breaks the rule it refuses to start until restarted with `-reindex`. A node first started at or after PQHeight refuses to start until restarted with `-reindex` (regtest only logs a warning). |
 | 1. PQHeight | activation block, not set yet | `btco1z…` addresses (P2MR) become usable. MWEB is paused. |
 | 2. Phase A | PQHeight + 2,016 blocks (~8 days) | Every new output, the coinbase included, must be P2MR. |
-| 3. EC-off | PQHeight + 21,000 blocks (~3 months) | ECDSA/Schnorr spends become invalid. Coins not migrated are frozen. |
+| 3. EC-off | PQHeight + 6,720 blocks (~4 weeks) | ECDSA/Schnorr spends become invalid. Coins not migrated are frozen. |
 
 What infrastructure will see:
 - Addresses `btco1z…` (`rbtco1z…` on regtest), **64 characters** long.

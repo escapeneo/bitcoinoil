@@ -28,6 +28,9 @@
 #include <cstring>
 #include <type_traits>
 
+// BTCOIL-PQ-001: the default schedule must pass IsPQScheduleSane (Phase A + maturity + the migration gap before the switch-off).
+static_assert(Consensus::Params::PQ_DEFAULT_EC_OFF_DELAY - Consensus::Params::PQ_DEFAULT_PHASE_A_DELAY >= COINBASE_MATURITY + Consensus::Params::PQ_MIN_BLOCKS_AFTER_MATURITY);
+
 static CBlock CreateGenesisBlock(const char* pszTimestamp, const CScript& genesisOutputScript, uint32_t nTime, uint32_t nNonce, uint32_t nBits, int32_t nVersion, const CAmount& genesisReward)
 {
     CMutableTransaction txNew;
@@ -513,10 +516,10 @@ public:
         consensus.nAsertHeight = opts.asert_height.value_or(Consensus::ASERT_DISABLED);
         consensus.MWEBHeight = opts.mweb_height.value_or(std::numeric_limits<int>::max());
         if (opts.pq_height) {
-            // Mainnet plan: Phase A about 8 days (2,016 blocks) and EC switch-off about 3 months (21,000 blocks, 6-minute blocks) after PQHeight.
+            // Mainnet plan: Phase A about 8 days (2,016 blocks) and EC switch-off about 4 weeks (6,720 blocks, 6-minute blocks) after PQHeight.
             consensus.PQHeight = *opts.pq_height;
-            consensus.PQPhaseAHeight = *opts.pq_height + opts.pq_phase_a_delay.value_or(2016);
-            consensus.PQECOffHeight = *opts.pq_height + opts.pq_ec_off_delay.value_or(21000);
+            consensus.PQPhaseAHeight = *opts.pq_height + opts.pq_phase_a_delay.value_or(Consensus::Params::PQ_DEFAULT_PHASE_A_DELAY);
+            consensus.PQECOffHeight = *opts.pq_height + opts.pq_ec_off_delay.value_or(Consensus::Params::PQ_DEFAULT_EC_OFF_DELAY);
         }
         consensus.nAsertHalfLife = opts.asert_half_life.value_or(Consensus::ASERT_HALF_LIFE);
 

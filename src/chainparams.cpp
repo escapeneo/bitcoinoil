@@ -66,10 +66,10 @@ void ReadRegTestArgs(const ArgsManager& args, CChainParams::RegTestOptions& opti
         }
         *target = n;
     }
-    if (options.pq_height && options.pq_phase_a_delay.value_or(2016) > options.pq_ec_off_delay.value_or(21000)) {
+    if (options.pq_height && options.pq_phase_a_delay.value_or(Consensus::Params::PQ_DEFAULT_PHASE_A_DELAY) > options.pq_ec_off_delay.value_or(Consensus::Params::PQ_DEFAULT_EC_OFF_DELAY)) {
         throw std::runtime_error("-pqphaseadelay must not be larger than -pqecoffdelay.");
     }
-    if (options.pq_height && *options.pq_height + options.pq_phase_a_delay.value_or(2016) < 1) {
+    if (options.pq_height && *options.pq_height + options.pq_phase_a_delay.value_or(Consensus::Params::PQ_DEFAULT_PHASE_A_DELAY) < 1) {
         // The genesis block pays a classical script: Phase A cannot cover it.
         throw std::runtime_error("Phase A (-pqheight plus -pqphaseadelay) must not start at the genesis block.");
     }

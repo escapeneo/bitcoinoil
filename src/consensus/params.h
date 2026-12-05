@@ -214,6 +214,11 @@ struct Params {
      *  PQPhaseAHeight - 1. With this gap it matures and its owner still has about a day of blocks to
      *  migrate it: no mined coin can be frozen while immature. */
     static constexpr int PQ_MIN_BLOCKS_AFTER_MATURITY{1440};
+    /** Default distance of Phase A from PQHeight: about 8 days (2,016 blocks at 6 minutes). */
+    static constexpr int PQ_DEFAULT_PHASE_A_DELAY{2016};
+    /** Default distance of the classical switch-off from PQHeight: about 4 weeks (6,720 blocks, 28 days of
+     *  240 blocks). It must leave the maturity gap after Phase A (checked in kernel/chainparams.cpp). */
+    static constexpr int PQ_DEFAULT_EC_OFF_DELAY{6720};
     /** Whether the three heights are ordered and leave that gap. A disabled upgrade is sane. Checked at
      *  start-up for mainnet and testnet; regtest may use shorter schedules for tests. */
     bool IsPQScheduleSane(int coinbase_maturity) const
@@ -231,8 +236,9 @@ struct Params {
      *  PQHeight a witness v2 output is spendable by anyone. Wallets start paying to P2MR when the next
      *  block is PQHeight; without this rule a miner who reorganises the chain back below PQHeight could
      *  confirm such a payment in a block below PQHeight and take the output in the same block. With it,
-     *  the attacker must replace more than this many blocks. Same value on every network. */
-    static constexpr int PQ_PRE_ACTIVATION_GUARD{1440};
+     *  the attacker must replace more than this many blocks (720 blocks, about 3 days at 6 minutes). Same
+     *  value on every network. */
+    static constexpr int PQ_PRE_ACTIVATION_GUARD{720};
     bool IsPQPreActivationGuard(int height) const
     {
         return PQHeight != std::numeric_limits<int>::max() && height < PQHeight &&

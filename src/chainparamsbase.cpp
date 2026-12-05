@@ -6,6 +6,8 @@
 
 #include <chainparamsbase.h>
 
+#include <consensus/params.h>
+
 #include <tinyformat.h>
 #include <util/system.h>
 
@@ -24,8 +26,8 @@ void SetupChainParamsBaseOptions(ArgsManager& argsman)
     argsman.AddArg("-auxpowstartheight=<n>", "Height at which merge-mined (auxpow) blocks become valid (regtest-only)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-asertheight=<n>", "First height that uses the ASERT difficulty adjustment (regtest-only)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-pqheight=<n>", "First height of the post-quantum upgrade: P2MR active, MWEB paused (regtest-only)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
-    argsman.AddArg("-pqphaseadelay=<n>", "Blocks after -pqheight at which new outputs must be P2MR (regtest-only, default 2016)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
-    argsman.AddArg("-pqecoffdelay=<n>", "Blocks after -pqheight at which secp256k1 signatures stop being valid (regtest-only, default 21000)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
+    argsman.AddArg("-pqphaseadelay=<n>", strprintf("Blocks after -pqheight at which new outputs must be P2MR (regtest-only, default %d)", Consensus::Params::PQ_DEFAULT_PHASE_A_DELAY), ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
+    argsman.AddArg("-pqecoffdelay=<n>", strprintf("Blocks after -pqheight at which secp256k1 signatures stop being valid (regtest-only, default %d, about 4 weeks)", Consensus::Params::PQ_DEFAULT_EC_OFF_DELAY), ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-mwebheight=<n>", "First height at which MWEB is active (regtest-only)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-aserthalflife=<seconds>", "ASERT half-life in seconds (regtest-only)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-testactivationheight=name@height.", "Set the activation height of 'name' (segwit, bip34, dersig, cltv, csv). (regtest-only)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);

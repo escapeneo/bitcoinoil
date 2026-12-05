@@ -8,10 +8,10 @@ The upgrade activates in three stages, counted from an activation height that ha
 
 | Stage | When | What changes for you |
 |---|---|---|
-| 0. Guard window | the 1,440 blocks before PQHeight (~6 days) | No block may create a `btco1z…` output yet (`pq-output-premature`). Your node must already run this release here: a node upgraded later refuses to start until it is restarted with `-reindex`. |
+| 0. Guard window | the 720 blocks before PQHeight (~3 days) | No block may create a `btco1z…` output yet (`pq-output-premature`). Upgrade before this window if you can. A node upgraded inside it checks the window's blocks at start-up and continues; a node upgraded at or after PQHeight refuses to start until it is restarted with `-reindex`. |
 | 1. PQHeight | activation block | New address type `btco1z…` (P2MR) becomes available. MWEB is paused. |
 | 2. Phase A | PQHeight + 2,016 blocks (~8 days) | **The coinbase payout address must be `btco1z…`.** All new outputs must be `btco1z…` too, so miner payouts go only to `btco1z…` addresses. |
-| 3. EC-off | PQHeight + 21,000 blocks (~3 months) | Old signatures stop working. Coins left on old addresses are frozen. |
+| 3. EC-off | PQHeight + 6,720 blocks (~4 weeks) | Old signatures stop working. Coins left on old addresses are frozen. |
 
 Your pool runs YIIMP and mines BTCO as a merged (AuxPoW) coin, so the main points are:
 - **The coin's master wallet address in YIIMP** (where merged-mined BTCO block rewards go) must be a `btco1z…` address before Phase A. Otherwise the node rejects the aux block.
