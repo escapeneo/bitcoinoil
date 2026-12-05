@@ -182,6 +182,7 @@ static void sha2_256_prf(slh_var_t *var, uint8_t *h)
   sha2_256_final_pad(&sha2);
   sha2_256_compress(sha2.s);
   memcpy(h, sha2.s, n);
+  slh_sha2_btco_cleanse(&sha2, sizeof(sha2)); /* BitcoinOil local patch: the state hashed SK.seed */
 }
 
 /* Cat 1: PRFmsg(SK.prf, opt_rand, M) = */
@@ -299,6 +300,7 @@ static void sha2_256_tl(slh_var_t *var, uint8_t *h, const uint8_t *m,
   sha2_256_adrsc(&sha2, var);
   sha2_256_update(&sha2, m, m_sz);
   sha2_256_final_len(&sha2, h, n);
+  slh_sha2_btco_cleanse(&sha2, sizeof(sha2)); /* BitcoinOil local patch: m may be a private FORS value */
 }
 
 /* Cat 1: F(PK.seed, ADRS, M1 ) = */
@@ -428,6 +430,7 @@ static void sha2_256_chain(slh_var_t *var, uint8_t *tmp, const uint8_t *x,
   {
     /* just one hash */
     sha2_256_final_len(&sha2, tmp, n);
+    slh_sha2_btco_cleanse(&sha2, sizeof(sha2)); /* BitcoinOil local patch: x may be a private WOTS+ value */
     return;
   }
   sha2_256_final_pad(&sha2);
@@ -446,6 +449,9 @@ static void sha2_256_chain(slh_var_t *var, uint8_t *tmp, const uint8_t *x,
 
   /* final output */
   memcpy(tmp, sp, n);
+  /* BitcoinOil local patch: the chain may start at a private WOTS+ value */
+  slh_sha2_btco_cleanse(&sha2, sizeof(sha2));
+  slh_sha2_btco_cleanse(sp, sizeof(sp));
 }
 
 /* Combination WOTS PRF + Chain */

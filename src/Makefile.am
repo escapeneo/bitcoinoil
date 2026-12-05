@@ -1150,6 +1150,7 @@ CLEANFILES += zmq/*.gcda zmq/*.gcno
 CLEANFILES += obj/build.h
 
 EXTRA_DIST = $(CTAES_DIST)
+EXTRA_DIST += crypto/slhdsa/LICENSE crypto/slhdsa/README.md
 
 
 config/bitcoinoil-config.h: config/stamp-h1

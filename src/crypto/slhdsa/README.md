@@ -17,6 +17,13 @@ Local changes (BitcoinOil), marked "BitcoinOil local patch" in the source:
   a volatile function pointer plus a compiler barrier, as `support/cleanse.cpp`). Marked "BitcoinOil local
   patch" in the source. Intermediate values in the stack frames of the inner functions (WOTS+ chains, FORS
   leaves) are not wiped.
+- `slh_dsa.c`: both verification entry points (`slh_verify`, `slh_verify_internal`) check the signature length
+  before reading the signature (the node checks it too, but the C functions must not depend on that);
+  `slh_keygen` checks the random generator's result (0 on success) and returns -1 with zeroed keys if it fails.
+- `slh_sha2.c`: `sha2_256_prf` (which hashes SK.seed), `sha2_256_tl` and `sha2_256_chain` (whose input may be a
+  private FORS or WOTS+ value) wipe their hash contexts and chain state before returning.
+- `sha2_api.h`: the byte counts (`len`) of the SHA-256 and SHA-512 contexts are `uint64_t`, also on 32-bit
+  platforms (a `size_t` count wraps after 4 GiB there).
 - `sha2_256.c`, `sha2_512.c`: `sha2_256_update` and `sha2_512_update` return at once for an empty message
   (`m` may be NULL; `memcpy` from NULL is undefined even for 0 bytes). Output unchanged.
 - `slh_sha2.c`: `sha2_256_chain` with `s == 0` copies `x` to `tmp` only if they are different buffers

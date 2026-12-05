@@ -17,6 +17,13 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
+#include <vector>
+
+extern "C" {
+#include <crypto/slhdsa/slh_dsa.h>
+}
+
 namespace {
 
 constexpr unsigned int PQ_FLAGS = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_P2MR;
@@ -212,6 +219,27 @@ BOOST_AUTO_TEST_CASE(slhdsa_sha2_empty_message)
     sha2_512(h512, nullptr, 0);
     BOOST_CHECK_EQUAL(HexStr(h256), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
     BOOST_CHECK_EQUAL(HexStr(h512), "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e");
+}
+
+static int FailingRandomGenerator(uint8_t*, size_t) { return -1; }
+
+// The vendored C entry points refuse a signature of the wrong length before reading any of it (the node
+// checks the length itself, but the C functions must not depend on that), and key generation fails, with
+// no key, when its random generator fails.
+BOOST_AUTO_TEST_CASE(slhdsa_c_api_guards)
+{
+    const slh_param_t* prm = &slh_dsa_sha2_128s;
+    const std::vector<uint8_t> pk(slh_pk_sz(prm), 0x01), msg(32, 0x42);
+    const uint8_t ctx[1] = {0};
+    for (const size_t len : {size_t{0}, size_t{1}, size_t{15}, size_t{16}, slh_sig_sz(prm) - 1, slh_sig_sz(prm) + 1}) {
+        const std::vector<uint8_t> sig(len, 0x5a); // heap-allocated to its exact size: a read past it is caught by ASan
+        BOOST_CHECK_EQUAL(slh_verify(msg.data(), msg.size(), sig.data(), sig.size(), ctx, 0, pk.data(), prm), 0);
+        BOOST_CHECK_EQUAL(slh_verify_internal(msg.data(), msg.size(), sig.data(), sig.size(), pk.data(), prm), 0);
+    }
+    std::vector<uint8_t> sk(slh_sk_sz(prm), 0xff), pk2(slh_pk_sz(prm), 0xff);
+    BOOST_CHECK_EQUAL(slh_keygen(sk.data(), pk2.data(), FailingRandomGenerator, prm), -1);
+    BOOST_CHECK(std::all_of(sk.begin(), sk.end(), [](uint8_t b) { return b == 0; }));
+    BOOST_CHECK(std::all_of(pk2.begin(), pk2.end(), [](uint8_t b) { return b == 0; }));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
