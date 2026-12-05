@@ -1,0 +1,254 @@
+# Post-quantum upgrade (BTCOIL-PQ-001)
+
+This document is for node operators, miners, pools, exchanges and wallet
+users. It describes what the post-quantum upgrade changes, when, and what each
+of them has to do.
+
+**Status: no activation height is set on mainnet or testnet.** Until one is,
+none of the consensus rules described here is in force. The only difference
+from v25.3.3 is a relay policy (see "Known limitations").
+
+## Summary
+
+BitcoinOil's classical outputs are protected by secp256k1 signatures (ECDSA
+and Schnorr), which a large enough quantum computer could forge. The upgrade
+adds an output type protected by a hash-based signature and then, in announced
+stages, switches the classical signatures off.
+
+| | |
+|---|---|
+| Output type | Pay-to-Merkle-Root (P2MR, BIP 360), witness version 2, 32-byte program, native only |
+| Address | bech32m, starts with `btco1z` (mainnet), `tbtco1z` (testnet), `rbtco1z` (regtest) |
+| Signature | SLH-DSA-SHA2-128s (FIPS 205), 7,856 bytes, in the witness |
+| Leaf version | `0xc2`, leaf script `0x01` followed by the 32-byte public key |
+| Sighash | the BIP 341/342 tapscript sighash, `SIGHASH_DEFAULT` only |
+| Wallet output | a two-leaf tree: the SLH-DSA leaf and an `OP_RETURN` padding leaf (depth 1, never anyone-can-spend) |
+| Requires | segwit active at the activation height |
+
+A post-quantum leaf runs no script: one signature, one verification. Tapscript
+leaves (`0xc0`) inside a P2MR tree are valid until the switch-off; after it
+they are frozen like every other classical signature check.
+
+## The stages
+
+All heights are heights of the block being checked. Each rule applies to that
+block and to every block after it. On mainnet the schedule will be:
+
+| Stage | Height | Rule |
+|---|---|---|
+| Guard window | PQHeight - 720 to PQHeight - 1 (about 3 days) | No output may be P2MR, coinbase and HogEx included (`pq-output-premature`) |
+| Activation (`pq`) | PQHeight | P2MR is validated. MWEB is paused: no peg-ins, no new MWEB outputs; MWEB coins may only leave to P2MR |
+| Phase A (`pq_phase_a`) | PQHeight + 2,016 (about 8 days) | Every new output must be P2MR (or `OP_RETURN`, the witness commitment, or the MWEB HogAddr). This includes the block reward |
+| Classical switch-off (`pq_ec_off`) | PQHeight + 6,720 (about 4 weeks, 28 days of 240 blocks) | Every secp256k1 signature check fails. The MWEB block must be empty |
+
+PQHeight itself is planned for about 5 days after the release that sets it, so
+the guard window starts about 2 days after the release.
+
+- **Before activation** a witness v2 output is spendable by anyone. Wallets
+  start paying to P2MR when the next block is PQHeight. The guard window means
+  a miner who wants to confirm such a payment below PQHeight and take it must
+  replace more than 720 blocks.
+- **From Phase A** classical coins can still be spent, but only to P2MR
+  addresses.
+- **From the switch-off** coins still in classical addresses (and MWEB coins
+  not moved out) cannot be spent: they are **frozen**. They stay in the UTXO
+  set; they are not destroyed or moved, and their keys remain in the owner's
+  wallet.
+
+The node checks the schedule at start-up (`IsPQScheduleSane`): segwit must be
+active at PQHeight, the stages must be in order, Phase A cannot be the genesis
+block, and the switch-off must come at least the coinbase maturity (100) plus
+1,440 blocks after Phase A. The last classical block reward is in the block
+before Phase A, so every mined coin matures and can still be moved. The
+default schedule leaves 4,704 blocks.
+
+**Frozen coins: no recovery is promised.** No recovery mechanism exists, and
+none is promised. If one is ever added, it will never accept a bare ECDSA or
+Schnorr signature as proof of ownership (after the switch-off a quantum
+attacker can produce one). It would use commit-delay-reveal, only for coins
+whose public key was never exposed on chain, and it would be a hard fork. Move
+your coins before the switch-off.
+
+**Upgrade before the guard window starts.** A node that first runs this
+release after the guard window started checks the blocks of the window itself
+when it starts, if its tip is still below PQHeight. A node upgraded at or after
+PQHeight did not check the blocks it accepted in the meantime: it refuses to
+start and asks for `-reindex`.
+
+At each stage boundary the mempool is checked against the rules of the next
+block, and only the transactions that became invalid (and their descendants)
+are removed.
+
+## Wallet users
+
+- **Move your coins to a post-quantum address of your own wallet before the
+  switch-off.** In the graphical wallet the Overview page shows how much is
+  still in classical addresses and how many blocks are left, with a "Migrate
+  now" link that prepares the payment on the Send page. On the command line,
+  `getnewaddress` returns a P2MR address from activation on, and
+  `sendtoaddress` works as usual. Before the block before PQHeight the wallet
+  hands out no P2MR address (`getnewaddress "" p2mr` is refused), because coins
+  sent to one could be spent by anyone.
+- **MWEB coins** cannot be spent normally from activation on. During the window
+  up to the switch-off, `exitmweb` moves every confirmed MWEB coin of the
+  wallet to one P2MR address. `getbalances` reports them as `mweb_exit`.
+- **Key derivation and backups.** The post-quantum keys are derived from a
+  32-byte secret. Where the wallet has a qualifying master key, the secret is
+  derived from it (HMAC-SHA512 with the tag `BTCO-PQ-SLHDSA-v1`): for a
+  descriptor wallet the root private key of the active receive descriptor (it
+  must sit above a hardened step, as wallet descriptors do), for a legacy HD
+  wallet the HD seed. A backup of the master key (`listdescriptors true`, or
+  the wallet file from before the keys existed) then restores the post-quantum
+  keys. Wallets without a master key (blank or key-only) get a random secret,
+  which earlier backups do not contain. Do not share the root xpub of a wallet:
+  the secret is as safe as the master private key only while its root public
+  key stays private.
+- `getwalletinfo` reports `pq_keys`, `pq_keypoolsize`, and
+  `pq_secret_from_master` (true when the secret follows from the current
+  master key). When it is false, `pq_backup_warning` says how to back the keys
+  up, and `listdescriptors` carries the same warning.
+- **Restoring.** A wallet loaded behind the chain past PQHeight creates its
+  keys from the master key before its rescan, so the P2MR coins are found. The
+  wallet derives 100 keys ahead for receiving and 100 for change
+  (`-pqkeypool`), and a rescan derives further as it finds used ones; coins
+  beyond a larger gap need `keypoolrefill` with a larger number and then
+  `rescanblockchain`.
+- **`pq_rescan_needed`.** `getwalletinfo` shows `pq_rescan_needed: true` when
+  P2MR coins may be missing until a rescan: an encrypted backup restored after
+  PQHeight (locked, so it cannot derive its keys yet), or a locked wallet that
+  saw a payment near the end of its derived keys. Unlock it. The first
+  `walletpassphrase` derives the keys and, if PQHeight is at most 720 blocks
+  back, rescans by itself; otherwise the wallet hands out no P2MR address
+  until `rescanblockchain <PQHeight>` has run with the wallet unlocked.
+- **`exportpqsecret` / `importpqsecret`.** `exportpqsecret` returns the
+  `secret` (hex), a `fingerprint` (first 4 bytes of the hash of the key at
+  index 0, hex), and the counters `receive_index` and `change_index`. Write all
+  four down. `importpqsecret "secret" receive_index change_index rescan
+  "fingerprint"` refuses a secret whose fingerprint differs (a typo, another
+  wallet). It restores the keys into a wallet that has none, or replaces a
+  secret this wallet derived from its own master key and never used (no
+  address handed out, none of its keys seen on chain). Counters from an old
+  export are a lower bound: if more addresses were handed out since, give
+  larger numbers. Anyone who learns the secret can spend the wallet's P2MR
+  coins: keep it offline, like a seed. Both commands are left out of the Qt
+  console history.
+- **Encrypted wallets.** `encryptwallet` replaces the master key. Post-quantum
+  keys that never handed out an address (for example keys prepared with
+  `keypoolrefill`) are derived again from the new master key, so
+  `pq_secret_from_master` stays true. Keys that handed out an address are
+  kept, so existing P2MR addresses stay valid; then an unencrypted copy of the
+  wallet (or an exported secret) can still spend every P2MR coin the wallet
+  receives later, and the secret no longer follows from the new master key.
+  `encryptwallet` and the graphical wallet say so when this applies. Encrypt a
+  wallet before using it, or create it with a passphrase. A locked encrypted
+  wallet hands out addresses only if its stored public keys match the
+  commitment written the last time it was unlocked; otherwise it asks to be
+  unlocked once.
+- A wallet transaction that a stage makes invalid (a payment to a classical
+  address unconfirmed at Phase A, a classical spend unconfirmed at the
+  switch-off) is marked abandoned automatically, so its inputs are available
+  again where the rules still allow it.
+- `getbalances` reports under `mine`, once the upgrade is active: `classical`
+  (still to move), `classical_immature` (newly mined, movable once mature),
+  `frozen` (after the switch-off), `mweb_exit`, `classical_switchoff_height`
+  and `classical_blocks_left`. `watchonly.frozen` exists for legacy wallets.
+- Post-quantum inputs are large: about 2,023 virtual bytes each. Consolidate
+  when fees are low and avoid many small outputs. A P2MR output below 6,198
+  satoshis is dust at the default relay fee.
+- Wallets without private keys cannot create post-quantum keys.
+
+## Miners and pools
+
+- **Switch the payout to a P2MR address before Phase A.** From Phase A a block
+  whose coinbase pays a classical script is invalid. Below PQHeight a P2MR
+  payout is refused, and inside the guard window it makes the block invalid.
+- `getblocktemplate` reports, once PQHeight is set: `pq_height`,
+  `pq_phase_a_height`, `pq_ec_off_height`, `pq_p2mr_active` and
+  `pq_coinbase_must_be_p2mr`.
+- `getauxblock` and `createauxblock` follow the stage of the block being built.
+  `createauxblock` refuses a P2MR payout below PQHeight and a classical one from
+  Phase A.
+- **Pools that mine to a locked wallet with `getauxblock`:** before PQHeight,
+  unlock the wallet once and run `keypoolrefill`. This creates the post-quantum
+  keys so that the wallet can pay to them while locked. From 2,016 blocks
+  before PQHeight `getauxblock` returns a `warning` if this was not done.
+- Block weight limits are unchanged. One post-quantum input takes about 8,150
+  weight units, so a block holds at most about 490. Verified signatures are
+  cached between the mempool and the block.
+
+## Exchanges and services
+
+- Upgrade before the guard window starts.
+- Accept withdrawals to bech32m witness v2 addresses after activation; from
+  Phase A withdrawals can only go to them.
+- Move hot and cold wallet balances before the switch-off; cold storage needs
+  the most lead time. Back up wallet files again after post-quantum keys are
+  created.
+- After the switch-off, `walletprocesspsbt`, `finalizepsbt` and `analyzepsbt`
+  do not report a PSBT complete while it spends a classical output, and say
+  why.
+- `decodescript` and `decoderawtransaction` report the type
+  `witness_v2_p2mr`.
+
+## RPC fields
+
+| RPC | Fields |
+|---|---|
+| `getdeploymentinfo` | `deployments.pq`, `deployments.pq_phase_a`, `deployments.pq_ec_off` (type `buried`, `active`, `height`), only once PQHeight is set |
+| `getblocktemplate` | `pq_height`, `pq_phase_a_height`, `pq_ec_off_height`, `pq_p2mr_active`, `pq_coinbase_must_be_p2mr` |
+| `getwalletinfo` | `pq_keys`, `pq_keypoolsize`, `pq_secret_from_master`, `pq_backup_warning`, `pq_rescan_needed` |
+| `getbalances` | `mine.classical`, `mine.classical_immature`, `mine.frozen`, `mine.mweb_exit`, `mine.classical_switchoff_height`, `mine.classical_blocks_left`, `watchonly.frozen` |
+| `exportpqsecret` | `secret`, `fingerprint`, `receive_index`, `change_index` |
+| `importpqsecret` | arguments `secret`, `receive_index`, `change_index`, `rescan`, `fingerprint` |
+| `exitmweb` | arguments `address`, `fee_rate` |
+
+## Relay policy
+
+A P2MR spend is not relayed if it has an annex, a tree of depth 0, or (for a
+tapscript leaf) a stack item larger than 80 bytes. Unknown leaf versions are
+not relayed.
+
+## Known limitations
+
+- **No recovery of frozen coins** (see above).
+- **libbitcoinoilconsensus cannot check P2MR.** Its `verify_script` calls take
+  one spent output, but a P2MR signature covers all of them (as with
+  taproot). It treats witness v2 as an unknown program and does not know the
+  switch-off. Verify P2MR spends with a full node.
+- **Classical timelocked contracts that open after the switch-off cannot be
+  migrated** (CLTV/CSV contracts, HTLC refunds, pre-signed transactions with a
+  later `nLockTime`, payment-channel penalty or refund paths). Close them, or
+  move the coins through a cooperative path, before the switch-off.
+- **Relay policy differs from v25.3.3 while PQHeight is not reached, also when
+  none is set (intentional).** Transactions paying to a witness v2 32-byte
+  program are refused (`p2mr-not-active`): such an output is spendable by
+  anyone until PQHeight, and keeping these payments out of mempools is what
+  makes the guard window work. Blocks with such outputs stay valid outside the
+  guard window.
+- **Late-upgraded nodes** past PQHeight need `-reindex`. A downgrade after the
+  node recorded that it checked the rules is not detected.
+- **Kernel features in the MWEB exit window** other than peg-in and peg-out
+  are not restricted.
+- **Encrypted wallets restored from an early backup:** the automatic rescan
+  runs from `walletpassphrase` only. The graphical wallet derives the keys at
+  unlock and then reports the error until the user runs the rescan.
+- **The Qt PSBT dialog** does not judge PSBTs against the switch-off; the
+  broadcast still fails with the consensus error.
+- **Legacy (BDB) wallets** are not tested: this build has no BDB.
+- `signmessage` with a post-quantum key is not supported.
+- Spending from P2MR needs the BitcoinOil Core wallet until other wallets add
+  SLH-DSA.
+
+## Testing on regtest
+
+Heights can be set only on regtest:
+
+```
+bitcoinoild -regtest -pqheight=110 -pqphaseadelay=5 -pqecoffdelay=10
+```
+
+`-pqphaseadelay` and `-pqecoffdelay` are counted from `-pqheight` and default to
+2,016 and 6,720. Regtest accepts short schedules (with a warning) for testing.
+The guard window (720 blocks) applies on regtest too. The script
+`contrib/pq-testing/pq-regtest-walkthrough.sh` runs all three stages in about
+130 blocks, and the functional tests `feature_pq_*.py` cover the life cycle.
