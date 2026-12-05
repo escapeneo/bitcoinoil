@@ -66,6 +66,9 @@ public:
     //! Encrypt wallet.
     virtual bool encryptWallet(const SecureString& wallet_passphrase) = 0;
 
+    //! BTCOIL-PQ-001: why the post-quantum records stop the wallet from being encrypted (empty if they do not).
+    virtual std::string pqEncryptBlocker() = 0;
+
     //! Return whether wallet is encrypted.
     virtual bool isCrypted() = 0;
 
