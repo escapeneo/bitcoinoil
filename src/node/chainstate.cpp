@@ -155,18 +155,40 @@ static ChainstateLoadResult CompleteChainstateInitialization(
     // BTCOIL-PQ-001: every block from the first height with a post-quantum rule must have been validated by
     // software that knows the rules. The "pqrules" marker in the block index database records that this
     // node enforced them from below that height (or since a reindex, which wipes the database and so the
-    // marker). A node upgraded only after that height may have accepted blocks the rules forbid: it must
-    // validate them again before it follows the chain.
+    // marker). A node upgraded only after that height may have accepted blocks the rules forbid. Below
+    // PQHeight the only rule is the guard window's, which needs nothing but the block: those blocks are
+    // checked here. From PQHeight on (UTXO-dependent rules) the node must reindex.
     if (const int first_rule_height{chainman.GetConsensus().PQFirstRuleHeight()}; first_rule_height != std::numeric_limits<int>::max()) {
         bool pq_rules_enforced{false};
         pblocktree->ReadFlag("pqrules", pq_rules_enforced);
         if (!pq_rules_enforced) {
+            const Consensus::Params& consensus{chainman.GetConsensus()};
             const CBlockIndex* tip{chainman.ActiveChain().Tip()};
             if (tip && tip->nHeight >= first_rule_height && !options.reindex && !options.reindex_chainstate) {
-                if (!chainman.GetParams().MineBlocksOnDemand()) {
+                if (tip->nHeight < consensus.PQHeight) {
+                    // Only the guard window has started: its one rule (no P2MR output, CheckPQBlockRules) needs
+                    // nothing but the block. Check the blocks this node accepted in it, instead of a reindex.
+                    LogPrintf("Post-quantum rules: checking blocks %d to %d, accepted before this node knew the rules\n", first_rule_height, tip->nHeight);
+                    for (int height = first_rule_height; height <= tip->nHeight; ++height) {
+                        const CBlockIndex* pindex{tip->GetAncestor(height)};
+                        CBlock block;
+                        if (!pindex || !ReadBlockFromDisk(block, pindex, consensus)) {
+                            LogPrintf("Post-quantum rules: block %d cannot be read (pruned?)\n", height);
+                            return {ChainstateLoadStatus::FAILURE, strprintf(_("This node was upgraded after block %d, where the post-quantum rules start to apply, and block %d cannot be read to check them. Please restart with -reindex."), first_rule_height, height)};
+                        }
+                        BlockValidationState state;
+                        if (!CheckPQBlockRules(block, height, consensus, state, /*body_authenticated=*/true)) {
+                            LogPrintf("ERROR: block %s at height %d, accepted before this node knew the post-quantum rules, violates them: %s\n",
+                                      pindex->GetBlockHash().ToString(), height, state.ToString());
+                            return {ChainstateLoadStatus::FAILURE, strprintf(_("Block %d (%s), accepted before this node was upgraded, violates the post-quantum rules (%s). Please restart with -reindex: the node will then follow a valid chain."), height, pindex->GetBlockHash().ToString(), state.GetRejectReason())};
+                        }
+                    }
+                    LogPrintf("Post-quantum rules: blocks %d to %d follow them\n", first_rule_height, tip->nHeight);
+                } else if (!chainman.GetParams().MineBlocksOnDemand()) {
                     return {ChainstateLoadStatus::FAILURE, strprintf(_("This node was upgraded after block %d, where the post-quantum rules start to apply, so the blocks it accepted since then were not checked against them. Please restart with -reindex."), first_rule_height)};
+                } else {
+                    LogPrintf("Warning: this regtest chain already has blocks from height %d, where post-quantum rules apply; they were not validated against them.\n", first_rule_height);
                 }
-                LogPrintf("Warning: this regtest chain already has blocks from height %d, where post-quantum rules apply; they were not validated against them.\n", first_rule_height);
             }
             if (!pblocktree->WriteFlag("pqrules", true)) {
                 return {ChainstateLoadStatus::FAILURE, _("Error writing to the block database")};

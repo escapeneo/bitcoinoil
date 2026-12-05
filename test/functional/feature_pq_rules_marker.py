@@ -5,19 +5,29 @@
 """BTCOIL-PQ-001: the "pqrules" marker in the block index database.
 
 A node must have enforced the post-quantum rules from the first height where one applies (PQHeight minus
-the guard window), or it must reindex. Mainnet and testnet refuse to start without the marker once the tip
-is past that height; regtest only warns, so that tests can change the schedule of an existing chain.
+the guard window). Without the marker:
+- tip below the first rule height: the marker is written;
+- tip in the guard window (below PQHeight): the blocks from the first rule height are read and checked
+  against the guard rule; clean, the marker is written; a violation refuses the start (restart with -reindex);
+- tip at or past PQHeight: mainnet and testnet refuse to start (-reindex); regtest only warns, so that tests
+  can change the schedule of an existing chain.
 """
+import re
+
+from test_framework.segwit_addr import encode_segwit_address
 from test_framework.test_framework import BitcoinOilTestFramework
+from test_framework.test_node import ErrorMatch
+from test_framework.util import assert_equal
 
 WARNING = "already has blocks from height 1, where post-quantum rules apply"
+CHECKED = "Post-quantum rules: blocks 1 to 50 follow them"
 
 
 class PQRulesMarkerTest(BitcoinOilTestFramework):
     def set_test_params(self):
         self.setup_clean_chain = True
-        self.num_nodes = 3
-        self.extra_args = [[], ["-pqheight=3000"], []]
+        self.num_nodes = 4
+        self.extra_args = [[], ["-pqheight=3000"], [], []]
 
     def setup_network(self):
         self.setup_nodes()  # the nodes are not connected
@@ -26,25 +36,49 @@ class PQRulesMarkerTest(BitcoinOilTestFramework):
         old, new = self.nodes[0], self.nodes[1]
         self.log.info("A node that starts below the first post-quantum rule height writes the marker silently")
         self.generate(new, 10, sync_fun=self.no_op)
-        with self.nodes[1].assert_debug_log(expected_msgs=[], unexpected_msgs=[WARNING]):
+        with self.nodes[1].assert_debug_log(expected_msgs=[], unexpected_msgs=[WARNING, "Post-quantum rules: checking"]):
             self.restart_node(1)
 
-        self.log.info("A node that gets a schedule only after the first rule height is told to reindex (regtest: a warning)")
+        self.log.info("A node that gets a schedule only at or after PQHeight is told to reindex (regtest: a warning)")
         self.generate(old, 50, sync_fun=self.no_op)
         with self.nodes[0].assert_debug_log(expected_msgs=[WARNING]):
-            self.restart_node(0, extra_args=["-pqheight=1000"])
+            self.restart_node(0, extra_args=["-pqheight=40"])
         self.log.info("...once: the marker is written")
         with self.nodes[0].assert_debug_log(expected_msgs=[], unexpected_msgs=[WARNING]):
-            self.restart_node(0, extra_args=["-pqheight=1000"])
+            self.restart_node(0, extra_args=["-pqheight=40"])
 
-        self.log.info("A reindex validates every block again and writes the marker")
+        self.log.info("Tip in the guard window, below PQHeight: the blocks are checked instead of a reindex")
         late = self.nodes[2]
         self.generate(late, 50, sync_fun=self.no_op)
+        with self.nodes[2].assert_debug_log(expected_msgs=[CHECKED], unexpected_msgs=[WARNING]):
+            self.restart_node(2, extra_args=["-pqheight=100"])
+        with self.nodes[2].assert_debug_log(expected_msgs=[], unexpected_msgs=[WARNING, "Post-quantum rules: checking"]):
+            self.restart_node(2, extra_args=["-pqheight=100"])
+
+        self.log.info("A reindex validates every block again and writes the marker")
         with self.nodes[2].assert_debug_log(expected_msgs=[], unexpected_msgs=[WARNING]):
             self.restart_node(2, extra_args=["-pqheight=1000", "-reindex"])
         self.wait_until(lambda: self.nodes[2].getblockcount() == 50)
         with self.nodes[2].assert_debug_log(expected_msgs=[], unexpected_msgs=[WARNING]):
             self.restart_node(2, extra_args=["-pqheight=1000"])
+
+        self.log.info("A block in the guard window that pays to P2MR: the node refuses to start, -reindex drops it")
+        dirty = self.nodes[3]
+        self.generate(dirty, 10, sync_fun=self.no_op)
+        p2mr = encode_segwit_address("rbtco", 2, b"\x09" * 32)
+        bad_hash = self.generatetoaddress(dirty, 1, p2mr, sync_fun=self.no_op)[0]
+        self.generate(dirty, 5, sync_fun=self.no_op)
+        self.stop_node(3)
+        dirty.assert_start_raises_init_error(
+            extra_args=["-pqheight=100"],
+            expected_msg=re.escape(f"Block 11 ({bad_hash}), accepted before this node was upgraded, violates the post-quantum rules (pq-output-premature)"),
+            match=ErrorMatch.PARTIAL_REGEX)
+        self.start_node(3, extra_args=["-pqheight=100", "-reindex"])
+        self.wait_until(lambda: dirty.getblockcount() == 10)
+        dirty.syncwithvalidationinterfacequeue()
+        assert_equal(dirty.getbestblockhash(), dirty.getblockhash(10))
+        assert bad_hash not in [t["hash"] for t in dirty.getchaintips() if t["status"] == "active"]
+
 
 if __name__ == '__main__':
     PQRulesMarkerTest().main()
