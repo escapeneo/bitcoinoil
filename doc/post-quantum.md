@@ -105,6 +105,13 @@ are removed.
   made before the first post-quantum key do **not** contain it. From the first
   P2MR address on, back up the wallet file again (`backupwallet`; the
   graphical wallet asks once), or write down `exportpqsecret`.
+  An unencrypted (or unlocked) wallet creates the secret without asking, at
+  the first call from PQHeight that needs a post-quantum address
+  (`getnewaddress`, a payment with change such as `sendtoaddress`,
+  `getauxblock`). Operators who use only RPC: the node log says so, from then
+  on `getwalletinfo` carries `pq_backup_warning`, and the `getauxblock` job of
+  the call that created it has a `warning` field saying to back up. Back up
+  (or run `keypoolrefill`, which creates the keys, and back up) before PQHeight.
 - `getwalletinfo` reports `pq_keys`, `pq_keypoolsize`, `pq_backup_warning`
   (for every wallet with post-quantum keys; `listdescriptors` and `dumpwallet`
   carry the same warning) and `pq_secret_from_master`. The latter is true only

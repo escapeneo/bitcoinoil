@@ -983,7 +983,7 @@ static RPCHelpMan getauxblock()
                     {RPCResult::Type::NUM, "height", "height of the block"},
                     {RPCResult::Type::STR_HEX, "_target", "target in reversed byte order, deprecated"},
                     {RPCResult::Type::STR_HEX, "target", "same value as _target, for stratum servers that read this name"},
-                    {RPCResult::Type::STR, "warning", /*optional=*/true, "present near and after the post-quantum activation height if the wallet must be unlocked (or keypoolrefill run) to keep paying new post-quantum addresses"},
+                    {RPCResult::Type::STR, "warning", /*optional=*/true, "present near and after the post-quantum activation height if the wallet must be unlocked (or keypoolrefill run) to keep paying new post-quantum addresses, and when this call created the wallet's post-quantum keys (back the wallet up again)"},
                 },
             },
             RPCResult{"with hash and auxpow",
@@ -1018,6 +1018,7 @@ static RPCHelpMan getauxblock()
         // BTCOIL-PQ-001: the payout type follows the height of the block that is built, taken from the chain and
         // not from the wallet (which may lag it by a block). If the chain moves between choosing the payout and
         // building the block, createauxblock refuses a payout of the wrong stage: choose again.
+        bool created_pq_keys{false}; // this call created the wallet's post-quantum secret (kept across the attempts)
         for (int attempt{0};; ++attempt) {
             const int block_height{chain.getHeight().value_or(-1) + 1};
             const bool pay_pq{consensus.IsPQActive(block_height)};
@@ -1068,6 +1069,8 @@ static RPCHelpMan getauxblock()
                     it = g_getauxblock_destinations.end();
                 }
                 if (it == g_getauxblock_destinations.end()) {
+                    const PQScriptPubKeyMan* pq_before = pwallet->GetPQScriptPubKeyMan();
+                    const bool had_pq_keys{pq_before && pq_before->HasAnyState()};
                     auto dest = classical_fallback ? util::Result<CTxDestination>{util::Error{}}
                                                    : pwallet->GetNewCoinbaseDestination(pwallet->m_default_address_type, block_height);
                     if (!dest && pay_pq && !consensus.IsPQPhaseA(block_height)) {
@@ -1100,6 +1103,7 @@ static RPCHelpMan getauxblock()
                         }
                         throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, error);
                     }
+                    if (!had_pq_keys && GetScriptForDestination(*dest).IsPayToMerkleRoot()) created_pq_keys = true;
                     it = g_getauxblock_destinations.emplace(pwallet.get(), AuxblockDestination{pwallet, *dest}).first;
                 }
                 script_pub_key = GetScriptForDestination(it->second.dest);
@@ -1125,6 +1129,12 @@ static RPCHelpMan getauxblock()
                 if (attempt < 2) continue;
                 throw JSONRPCError(RPC_MISC_ERROR, "The chain moved across a post-quantum stage while the block was built: call getauxblock again");
             }
+            std::string job_warning;
+            if (created_pq_keys) {
+                // The secret is random and not in any earlier backup: say so to an operator who only sees RPC results.
+                job_warning = "getauxblock created the post-quantum (P2MR) keys of this wallet to pay this block. " + PQBackupWarning();
+                pwallet->WalletLogPrintf("getauxblock: %s\n", job_warning);
+            }
             if (consensus.PQHeight != std::numeric_limits<int>::max() && job_height >= consensus.PQHeight - CWallet::PQ_PREPARE_BLOCKS) {
                 if (const auto why = pwallet->PQAddressesNeedUnlock(PQ_AUXBLOCK_MIN_UNUSED); why && !consensus.IsPQPhaseA(job_height)) {
                     const std::string warning{strprintf("From block %d getauxblock pays every block to a new post-quantum (P2MR) address, but %s. "
@@ -1132,13 +1142,14 @@ static RPCHelpMan getauxblock()
                                                         "and getauxblock fails unless the wallet has post-quantum keys. "
                                                         "Unlock the wallet (walletpassphrase) and run keypoolrefill, or mine with createauxblock and a fixed P2MR address.",
                                                         consensus.PQHeight, why->original, consensus.PQPhaseAHeight)};
-                    job.pushKV("warning", warning);
+                    job_warning += (job_warning.empty() ? "" : " ") + warning;
                     if (g_getauxblock_warned_height != job_height) {
                         g_getauxblock_warned_height = job_height;
                         pwallet->WalletLogPrintf("getauxblock: %s\n", warning);
                     }
                 }
             }
+            if (!job_warning.empty()) job.pushKV("warning", job_warning);
             if (g_getauxblock_jobs.size() >= MAX_GETAUXBLOCK_JOBS) g_getauxblock_jobs.clear();
             g_getauxblock_jobs[uint256S(job["hash"].get_str())] = AuxblockJob{pwallet, script_pub_key};
             return job;

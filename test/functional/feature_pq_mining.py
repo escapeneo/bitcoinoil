@@ -179,7 +179,13 @@ class PQMiningTest(BitcoinOilTestFramework):
         assert_equal(plain.getwalletinfo()["pq_keys"], False)
         assert_equal(node.getblockcount(), PQ_HEIGHT - 1)
         with node.assert_debug_log(["Created post-quantum (P2MR) keys"], unexpected_msgs=["pays a classical address of this wallet"]):
-            assert_equal(self.mine_getauxblock(plain), "witness_v2_p2mr")
+            work = plain.getauxblock()
+        self.log.info("...and the job of the call that created them says to back the wallet up; later jobs do not")
+        assert "created the post-quantum (P2MR) keys of this wallet" in work["warning"], work
+        assert "backupwallet" in work["warning"] and "exportpqsecret" in work["warning"], work
+        assert "warning" not in plain.getauxblock()
+        assert "backupwallet" in plain.getwalletinfo()["pq_backup_warning"]
+        assert_equal(self.mine_getauxblock(plain), "witness_v2_p2mr")
         assert_equal(plain.getwalletinfo()["pq_keys"], True)
         assert plain.getaddressinfo(payout_address())["ismine"]
         node.invalidateblock(node.getbestblockhash())  # back below PQHeight for the locked wallet below
