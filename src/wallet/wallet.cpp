@@ -3274,8 +3274,8 @@ DBErrors CWallet::LoadWallet()
     }
 
     // BTCOIL-PQ-001: a wallet with post-quantum records carries the flag that makes software without them refuse
-    // it. A salvaged file keeps the records but not the flags: set it again.
-    if (nLoadWalletRet == DBErrors::LOAD_OK) {
+    // it. A salvaged file keeps the records but not the flags: set it again (also when other records had errors).
+    if (nLoadWalletRet == DBErrors::LOAD_OK || nLoadWalletRet == DBErrors::NONCRITICAL_ERROR) {
         if (const PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan(); pq && pq->HasAnyState() && !IsWalletFlagSet(WALLET_FLAG_PQ_KEYS)) {
             SetWalletFlag(WALLET_FLAG_PQ_KEYS);
         }
