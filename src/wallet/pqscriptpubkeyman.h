@@ -73,8 +73,12 @@ public:
     //! Import a secret exported by ExportSecret. Into a manager without post-quantum records: set it up with that
     //! secret, deriving every key below the next indexes and the lookahead after them. Into a manager that has
     //! records: only the same secret (by check key) is accepted; the next indexes move forward if larger.
+    //! One exception: a secret that was derived from the wallet's master key (not imported, not random) is
+    //! replaced if it was never used: both next indexes are 0 and `seen_on_chain` (the caller looked at the
+    //! wallet's transactions) is false. This is the restore of a wallet that was encrypted after it got its keys:
+    //! importdescriptors derives keys from the new master, importpqsecret brings the old secret.
     //! Returns an error, or nullopt on success. The caller rescans.
-    std::optional<bilingual_str> ImportSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change);
+    std::optional<bilingual_str> ImportSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change, bool seen_on_chain = true);
     //! True if any post-quantum record was loaded or created (complete or not).
     bool HasAnyState() const;
     //! Check the loaded records for consistency. Returns an error description, or nullopt if they are
@@ -170,8 +174,9 @@ private:
     //! itself does not match the check key.
     bool VerifyUnissuedKeys(const CKeyingMaterial& secret, WalletBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
     util::Result<CTxDestination> NextDestination(uint32_t account, uint32_t* index_out = nullptr) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
+    //! replace: erase the existing records in the same transaction (only for ImportSecret's exception).
     bool SetupFromSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change,
-                         PQSecretOrigin origin = PQSecretOrigin::NONE, const CKeyID& master_id = {}) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
+                         PQSecretOrigin origin = PQSecretOrigin::NONE, const CKeyID& master_id = {}, bool replace = false) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
 };
 
 } // namespace wallet

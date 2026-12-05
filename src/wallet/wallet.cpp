@@ -3527,7 +3527,16 @@ std::optional<bilingual_str> CWallet::ImportPQSecret(const CKeyingMaterial& secr
         SetWalletFlag(WALLET_FLAG_PQ_KEYS);
         pq = &LoadPQScriptPubKeyMan();
     }
-    auto error = pq->ImportSecret(secret, next_receive, next_change);
+    // Whether any of the existing post-quantum keys appears in a wallet transaction (ImportSecret replaces an
+    // unused derived secret only).
+    bool seen_on_chain{false};
+    for (const auto& [hash, wtx] : mapWallet) {
+        for (const CTxOut& out : wtx.tx->vout) {
+            if (pq->IsMine(GenericAddress{out.scriptPubKey}) != ISMINE_NO) seen_on_chain = true;
+        }
+        if (seen_on_chain) break;
+    }
+    auto error = pq->ImportSecret(secret, next_receive, next_change, seen_on_chain);
     if (!error) WalletLogPrintf("Imported a post-quantum (P2MR) secret.\n");
     return error;
 }

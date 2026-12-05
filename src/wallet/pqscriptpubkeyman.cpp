@@ -174,11 +174,11 @@ bool PQScriptPubKeyMan::LoadOrigin(uint8_t origin, const CKeyID& master_id)
 }
 
 bool PQScriptPubKeyMan::SetupFromSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change,
-                                        PQSecretOrigin origin, const CKeyID& master_id)
+                                        PQSecretOrigin origin, const CKeyID& master_id, bool replace)
 {
     // Never generate over existing records: a secret that exists, even with other records missing or
-    // damaged, may still be needed to recover funds.
-    if (HasAnyState()) return false;
+    // damaged, may still be needed to recover funds. (ImportSecret's exception passes `replace`.)
+    if (HasAnyState() != replace) return false;
     if (secret.size() != SECRET_SIZE) return false;
     if (m_storage.IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) return false;
     if (m_storage.HasEncryptionKeys() && m_storage.IsLocked()) return false;
@@ -204,7 +204,12 @@ bool PQScriptPubKeyMan::SetupFromSecret(const CKeyingMaterial& secret, uint32_t 
     // One transaction: either the whole initial state is on disk, or none of it.
     WalletBatch batch(m_storage.GetDatabase());
     if (!batch.TxnBegin()) return false;
-    bool ok = batch.WritePQCheckPubKey(std::vector<unsigned char>(check.begin(), check.end()));
+    bool ok{true};
+    if (replace) {
+        for (const auto& [id, pk] : m_keys) ok = ok && batch.ErasePQKey(id.first, id.second);
+        ok = ok && batch.ErasePQOrigin();
+    }
+    ok = ok && batch.WritePQCheckPubKey(std::vector<unsigned char>(check.begin(), check.end()));
     ok = ok && (crypted.empty() ? batch.WritePQSecret(secret) : batch.WritePQCryptedSecret(crypted));
     for (const auto& [id, pk] : keys) {
         ok = ok && batch.WritePQKey(id.first, id.second, std::vector<unsigned char>(pk.begin(), pk.end()));
@@ -234,6 +239,14 @@ bool PQScriptPubKeyMan::SetupFromSecret(const CKeyingMaterial& secret, uint32_t 
     }
     if (!batch.TxnCommit()) return false;
 
+    if (replace) {
+        m_keys.clear();
+        m_scripts.clear();
+        CKeyingMaterial().swap(m_secret);
+        m_crypted_secret.clear();
+        m_rescan_needed = false;
+        m_topup_blocked_by_lock = false;
+    }
     m_check_pubkey = check;
     m_have_check_pubkey = true;
     if (crypted.empty()) {
@@ -339,7 +352,7 @@ void PQScriptPubKeyMan::ClearRescanNeeded()
     m_rescan_needed = false;
 }
 
-std::optional<bilingual_str> PQScriptPubKeyMan::ImportSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change)
+std::optional<bilingual_str> PQScriptPubKeyMan::ImportSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change, bool seen_on_chain)
 {
     LOCK(cs_pq);
     if (secret.size() != SECRET_SIZE) return _("The post-quantum secret must be 32 bytes (64 hex characters).");
@@ -357,6 +370,17 @@ std::optional<bilingual_str> PQScriptPubKeyMan::ImportSecret(const CKeyingMateri
     if (!p2mr::DeriveKey(secret, ACCOUNT_RECEIVE, 0, sk, pk)) return _("Error: could not derive the post-quantum keys.");
     memory_cleanse(sk.data(), sk.size());
     if (pk != m_check_pubkey) {
+        // A secret the wallet derived from its own master key, which never handed out an address and whose
+        // addresses were never found on chain, holds nothing: the imported one replaces it. (importdescriptors
+        // into a blank wallet creates such keys from the new master of a wallet encrypted after it got its keys;
+        // the coins are on the keys of the old secret.)
+        if (m_origin != PQSecretOrigin::NONE && m_next[ACCOUNT_RECEIVE] == 0 && m_next[ACCOUNT_CHANGE] == 0 && !seen_on_chain) {
+            if (!SetupFromSecret(secret, next_receive, next_change, PQSecretOrigin::NONE, {}, /*replace=*/true)) {
+                return _("Error: could not store the post-quantum secret.");
+            }
+            LogPrintf("Replaced the unused post-quantum secret derived from the wallet's master key with the imported one.\n");
+            return std::nullopt;
+        }
         return _("This wallet already holds a different post-quantum secret. Import it into a new wallet (createwallet), not into this one.");
     }
     // Same secret: move the next indexes forward if the export knew later ones, deriving the keys up to them.

@@ -77,6 +77,7 @@ class PQBackupTest(BitcoinOilTestFramework):
         self.test_export_import()
         self.test_restore_from_descriptors(miner)
         self.test_encryption_keeps_secret()
+        self.test_restore_encrypted_after_keys(miner)
         self.test_restore_early_backup(early_backups, early_secrets)
 
     def test_restore_early_backup(self, backups, secrets):
@@ -270,17 +271,8 @@ class PQBackupTest(BitcoinOilTestFramework):
         assert_equal(seeded.getwalletinfo()["pq_secret_from_master"], True)
         exported = seeded.exportpqsecret()
 
-        descriptors = seeded.listdescriptors(True)["descriptors"]
         assert "warning" not in seeded.listdescriptors(True)
-        requests = []
-        for d in descriptors:
-            request = {"desc": d["desc"], "timestamp": d["timestamp"], "active": d["active"]}
-            if "internal" in d:
-                request["internal"] = d["internal"]
-            if "range" in d:
-                request["range"] = d["range"]
-                request["next_index"] = d["next"]
-            requests.append(request)
+        requests = self.descriptor_requests(seeded)
         node1.createwallet(wallet_name="from_descriptors", blank=True)
         restored = node1.get_wallet_rpc("from_descriptors")
         assert all(r["success"] for r in restored.importdescriptors(requests))
@@ -299,6 +291,59 @@ class PQBackupTest(BitcoinOilTestFramework):
         restored.sendtoaddress(miner.getnewaddress(), 2.5)
         self.generate(self.nodes[0], 1)
         assert restored.getbalance() < Decimal("0.5")
+
+    @staticmethod
+    def descriptor_requests(wallet):
+        requests = []
+        for d in wallet.listdescriptors(True)["descriptors"]:
+            request = {"desc": d["desc"], "timestamp": d["timestamp"], "active": d["active"]}
+            if "internal" in d:
+                request["internal"] = d["internal"]
+            if "range" in d:
+                request["range"] = d["range"]
+                request["next_index"] = d["next"]
+            requests.append(request)
+        return requests
+
+    def test_restore_encrypted_after_keys(self, miner):
+        self.log.info("Wallet encrypted after it got post-quantum keys: descriptors + exportpqsecret restore it")
+        node = self.nodes[0]
+        node.createwallet("enc_after")
+        w = node.get_wallet_rpc("enc_after")
+        self.pay(miner, w.getnewaddress(), 1)
+        w.encryptwallet("pass")
+        w.walletpassphrase("pass", 600)
+        exported = w.exportpqsecret()
+        requests = self.descriptor_requests(w)
+        assert_equal(w.getbalance(), 1)
+
+        node.createwallet(wallet_name="enc_after_restored", blank=True)
+        restored = node.get_wallet_rpc("enc_after_restored")
+        assert all(r["success"] for r in restored.importdescriptors(requests))
+        # importdescriptors derived keys from the new (active) master: not the ones that hold the coin.
+        info = restored.getwalletinfo()
+        assert_equal(info["pq_keys"], True)
+        assert_equal(info["pq_secret_from_master"], True)
+        assert_equal(restored.getbalance(), 0)
+        self.log.info("importpqsecret replaces the unused derived secret")
+        restored.importpqsecret(exported["secret"], exported["receive_index"], exported["change_index"], True, exported["fingerprint"])
+        assert_equal(restored.getbalance(), 1)
+        assert_equal(restored.exportpqsecret()["secret"], exported["secret"])
+        info = restored.getwalletinfo()
+        assert_equal(info["pq_secret_from_master"], False)
+        assert "exportpqsecret" in info["pq_backup_warning"]
+
+        self.log.info("A derived secret that has received coins is never replaced")
+        node.createwallet("used_derived")
+        used = node.get_wallet_rpc("used_derived")
+        self.pay(miner, used.getnewaddress(), 1)
+        assert_raises_rpc_error(-4, "different post-quantum secret", used.importpqsecret, exported["secret"])
+        self.log.info("...nor one that only found its keys used on chain (next indexes moved by the rescan)")
+        node.createwallet(wallet_name="used_restored", blank=True)
+        used_restored = node.get_wallet_rpc("used_restored")
+        assert all(r["success"] for r in used_restored.importdescriptors(self.descriptor_requests(used)))
+        assert_equal(used_restored.getbalance(), 1)
+        assert_raises_rpc_error(-4, "different post-quantum secret", used_restored.importpqsecret, exported["secret"])
 
     def test_encryption_keeps_secret(self):
         self.log.info("encryptwallet keeps the post-quantum secret and warns: it is no longer derived from the new seed")

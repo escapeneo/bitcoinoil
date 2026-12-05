@@ -319,6 +319,16 @@ bool WalletBatch::WritePQOrigin(uint8_t origin, const CKeyID& master_id)
     return WriteIC(DBKeys::PQ_ORIGIN, std::make_pair(origin, master_id));
 }
 
+bool WalletBatch::ErasePQKey(uint32_t account, uint32_t index)
+{
+    return EraseIC(std::make_pair(DBKeys::PQ_KEY, std::make_pair(account, index)));
+}
+
+bool WalletBatch::ErasePQOrigin()
+{
+    return EraseIC(DBKeys::PQ_ORIGIN);
+}
+
 bool WalletBatch::WritePQNextIndex(uint32_t account, uint32_t next)
 {
     return WriteIC(std::make_pair(DBKeys::PQ_NEXT, account), next);

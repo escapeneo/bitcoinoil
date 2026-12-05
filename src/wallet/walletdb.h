@@ -312,6 +312,8 @@ public:
     bool WritePQNextIndex(uint32_t account, uint32_t next);
     bool WritePQOrigin(uint8_t origin, const CKeyID& master_id);
     bool WritePQKeysHash(const uint256& hash);
+    bool ErasePQKey(uint32_t account, uint32_t index);
+    bool ErasePQOrigin();
 
     bool WriteDescriptorKey(const uint256& desc_id, const CPubKey& pubkey, const CPrivKey& privkey);
     bool WriteCryptedDescriptorKey(const uint256& desc_id, const CPubKey& pubkey, const std::vector<unsigned char>& secret);
