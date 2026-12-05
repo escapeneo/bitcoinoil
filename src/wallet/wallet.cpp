@@ -572,7 +572,7 @@ std::shared_ptr<CWallet> RestoreWallet(WalletContext& context, const fs::path& b
 static uint32_t GetPQLookaheadArg(const ArgsManager& args)
 {
     const int64_t n = args.GetIntArg("-pqkeypool", PQScriptPubKeyMan::DEFAULT_LOOKAHEAD);
-    return static_cast<uint32_t>(std::clamp<int64_t>(n, 1, 100000));
+    return static_cast<uint32_t>(std::clamp<int64_t>(n, 1, PQScriptPubKeyMan::MAX_LOOKAHEAD));
 }
 
 CWallet::CWallet(interfaces::Chain* chain, const std::string& name, std::unique_ptr<WalletDatabase> database)

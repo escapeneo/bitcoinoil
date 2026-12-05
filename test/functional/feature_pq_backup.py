@@ -104,6 +104,12 @@ class PQBackupTest(BitcoinOilTestFramework):
         self.log.info("...but a wallet without post-quantum keys accepts one at any time")
         node.createwallet(wallet_name="post_blank", blank=True)
         node.get_wallet_rpc("post_blank").importpqsecret(third["secret"], 0, 0, False, third["fingerprint"])
+        self.log.info("Counters: import accepts every state the wallet can reach (issuance limit + largest lookahead), not more")
+        MAX_NEXT_INDEX = (1 << 30) + 100000
+        node.createwallet(wallet_name="post_limit", blank=True)
+        assert_raises_rpc_error(-8, f"Invalid address index (0 to {MAX_NEXT_INDEX})", node.get_wallet_rpc("post_limit").importpqsecret, third["secret"], MAX_NEXT_INDEX + 1, 0, False)
+        assert_raises_rpc_error(-8, "Invalid address index", node.get_wallet_rpc("post_limit").importpqsecret, third["secret"], 0, MAX_NEXT_INDEX + 1, False)
+        node.unloadwallet("post_limit")
 
         self.test_lookahead()
         self.test_restore_finds_later_addresses(miner)

@@ -169,6 +169,9 @@ bool PQScriptPubKeyMan::LoadOrigin(uint8_t origin, const CKeyID& master_id)
     return true;
 }
 
+// The counters and the keys derived ahead of them stay far from the end of the index range.
+static_assert(uint64_t{PQScriptPubKeyMan::MAX_NEXT_INDEX} + PQScriptPubKeyMan::MAX_LOOKAHEAD < std::numeric_limits<uint32_t>::max());
+
 bool PQScriptPubKeyMan::SetupFromSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change, bool replace)
 {
     // Never generate over existing records: a secret that exists, even with other records missing or
@@ -179,13 +182,14 @@ bool PQScriptPubKeyMan::SetupFromSecret(const CKeyingMaterial& secret, uint32_t 
     if (m_storage.HasEncryptionKeys() && m_storage.IsLocked()) return false;
     const uint32_t next[2]{next_receive, next_change};
     for (uint32_t n : next) {
-        if (uint64_t{n} + m_lookahead > std::numeric_limits<uint32_t>::max()) return false;
+        if (n > MAX_NEXT_INDEX) return false;
     }
 
-    // Every index below the next one (handed out) and the lookahead after it.
+    // Every index below the next one (handed out) and the lookahead after it (never at or past MAX_NEXT_INDEX).
     std::vector<KeyId> ids;
     for (uint32_t account : {ACCOUNT_RECEIVE, ACCOUNT_CHANGE}) {
-        for (uint32_t index = 0; index < next[account] + m_lookahead; ++index) ids.emplace_back(account, index);
+        const uint32_t end{std::min<uint32_t>(next[account] + m_lookahead, MAX_NEXT_INDEX)};
+        for (uint32_t index = 0; index < std::max(end, next[account]); ++index) ids.emplace_back(account, index);
     }
     std::vector<slhdsa::PublicKey> pubkeys;
     if (!DerivePubKeys(secret, ids, pubkeys)) return false;
@@ -413,6 +417,7 @@ std::optional<bilingual_str> PQScriptPubKeyMan::ImportSecret(const CKeyingMateri
         return std::nullopt;
     }
     // Same secret: move the next indexes forward if the export knew later ones, deriving the keys up to them.
+    if (next_receive > MAX_NEXT_INDEX || next_change > MAX_NEXT_INDEX) return _("Error: post-quantum address index out of range.");
     const uint32_t next[2]{next_receive, next_change};
     WalletBatch batch(m_storage.GetDatabase());
     for (uint32_t account : {ACCOUNT_RECEIVE, ACCOUNT_CHANGE}) {
@@ -475,8 +480,9 @@ bool PQScriptPubKeyMan::TopUp(unsigned int size)
     // Which keys are missing from the window [next, next + target) of each account.
     std::vector<KeyId> missing;
     for (uint32_t account : {ACCOUNT_RECEIVE, ACCOUNT_CHANGE}) {
-        const uint64_t end = uint64_t{m_next[account]} + target; // 64-bit: no wrap near the top of the index range
-        for (uint64_t i = m_next[account]; i < end && i <= std::numeric_limits<uint32_t>::max(); ++i) {
+        // Never at or past MAX_NEXT_INDEX: a used key found in the pool can then not move the counter past it.
+        const uint64_t end = std::min<uint64_t>(uint64_t{m_next[account]} + target, MAX_NEXT_INDEX);
+        for (uint64_t i = m_next[account]; i < end; ++i) {
             if (!m_keys.count({account, static_cast<uint32_t>(i)})) missing.emplace_back(account, static_cast<uint32_t>(i));
         }
     }
@@ -579,7 +585,7 @@ util::Result<CTxDestination> PQScriptPubKeyMan::NextDestination(uint32_t account
         }
     }
     const uint32_t index = m_next[account];
-    if (index == std::numeric_limits<uint32_t>::max()) return util::Error{_("Error: post-quantum address indexes are exhausted.")};
+    if (index >= MAX_ISSUED) return util::Error{_("Error: post-quantum address indexes are exhausted.")};
     const CScript script = p2mr::BuildSingleKeyOutput(it->second).script_pubkey;
     CTxDestination dest;
     if (!ExtractDestination(script, dest)) return util::Error{Untranslated("Error: cannot encode the post-quantum address")};
@@ -633,7 +639,7 @@ std::vector<WalletDestination> PQScriptPubKeyMan::MarkUnusedAddresses(const Gene
     if (it == m_scripts.end()) return {};
     const auto [account, index] = it->second;
     std::vector<WalletDestination> result;
-    if (index >= m_next[account] && index < std::numeric_limits<uint32_t>::max()) {
+    if (index >= m_next[account] && index < MAX_NEXT_INDEX) { // keys are never derived at or past it
         if (!WalletBatch(m_storage.GetDatabase()).WritePQNextIndex(account, index + 1)) {
             // Keep going with the in-memory value: it still prevents reuse until the next restart.
             LogPrintf("ERROR: could not record that post-quantum address %u/%u was used.\n", account, index);
@@ -812,7 +818,7 @@ bool PQScriptPubKeyMan::LoadKey(uint32_t account, uint32_t index, const std::vec
 bool PQScriptPubKeyMan::LoadNextIndex(uint32_t account, uint32_t next)
 {
     LOCK(cs_pq);
-    if (account > ACCOUNT_CHANGE) return false;
+    if (account > ACCOUNT_CHANGE || next > MAX_NEXT_INDEX) return false;
     m_next[account] = next;
     return true;
 }

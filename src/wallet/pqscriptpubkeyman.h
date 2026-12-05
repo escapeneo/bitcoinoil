@@ -45,10 +45,18 @@ public:
     //! Default number of unused keys kept derived ahead of the next index, per account (-pqkeypool). Key
     //! generation costs about 56 ms per key, so keys are derived in parallel (see DerivePubKeys).
     static constexpr uint32_t DEFAULT_LOOKAHEAD = 100;
+    //! Largest -pqkeypool (keys derived ahead per account).
+    static constexpr uint32_t MAX_LOOKAHEAD = 100000;
+    //! Issuance limit: no address is handed out at an index at or above it (GetNewDestination).
+    static constexpr uint32_t MAX_ISSUED = uint32_t{1} << 30;
+    //! Largest next index of an account in any state the wallet can reach: a used key found in the pool (at most
+    //! MAX_LOOKAHEAD keys past the issuance limit) moves the counter past the issuance limit. No key is derived at
+    //! or above it (TopUp), so this bounds the counter; importpqsecret and the loaded records accept up to it.
+    static constexpr uint32_t MAX_NEXT_INDEX = MAX_ISSUED + MAX_LOOKAHEAD;
     static constexpr uint32_t ACCOUNT_RECEIVE = 0;
     static constexpr uint32_t ACCOUNT_CHANGE = 1;
 
-    PQScriptPubKeyMan(WalletStorage& storage, uint32_t lookahead) : ScriptPubKeyMan(storage), m_lookahead(std::max<uint32_t>(lookahead, 1)) {}
+    PQScriptPubKeyMan(WalletStorage& storage, uint32_t lookahead) : ScriptPubKeyMan(storage), m_lookahead(std::clamp<uint32_t>(lookahead, 1, MAX_LOOKAHEAD)) {}
 
     //! The id under which the (single) manager is registered in the wallet.
     static uint256 ManagerID();

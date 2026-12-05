@@ -192,7 +192,8 @@ RPCHelpMan importpqsecret()
     const auto parse_index = [&](const UniValue& v) -> uint32_t {
         if (v.isNull()) return 0;
         const int64_t n = v.getInt<int64_t>();
-        if (n < 0 || n > std::numeric_limits<int32_t>::max()) throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid address index");
+        // Every counter the wallet can reach (see PQScriptPubKeyMan::MAX_NEXT_INDEX), and nothing above it.
+        if (n < 0 || n > PQScriptPubKeyMan::MAX_NEXT_INDEX) throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Invalid address index (0 to %u)", PQScriptPubKeyMan::MAX_NEXT_INDEX));
         return static_cast<uint32_t>(n);
     };
     const uint32_t next_receive = parse_index(request.params[1]);
