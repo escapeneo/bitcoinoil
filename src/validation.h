@@ -1050,6 +1050,14 @@ public:
     /** Best header we've seen so far (used for getheaders queries' starting points). */
     CBlockIndex* m_best_header GUARDED_BY(::cs_main){nullptr};
 
+    //! BTCOIL-PQ-001: set by LoadChainstate once this node is known to have validated its whole chain under
+    //! the post-quantum rules. Then FlushStateToDisk records each new coins tip in the "pqrules" marker
+    //! (synced) before the coins database is flushed. Never set by a start that only warns.
+    bool m_pq_marker_armed GUARDED_BY(::cs_main){false};
+    std::vector<int32_t> m_pq_marker_schedule GUARDED_BY(::cs_main);
+    //! The tip last recorded in the marker (the coins tip on disk once the following flush has completed).
+    uint256 m_pq_marker_tip GUARDED_BY(::cs_main);
+
     //! The total number of bytes available for us to use across all in-memory
     //! coins caches. This will be split somehow across chainstates.
     int64_t m_total_coinstip_cache{0};

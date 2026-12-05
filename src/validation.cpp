@@ -3196,6 +3196,18 @@ bool Chainstate::FlushStateToDisk(
             if (!CheckDiskSpace(gArgs.GetDataDirNet(), 48 * 2 * 2 * CoinsTip().GetCacheSize())) {
                 return AbortNode(state, "Disk space is too low!", _("Disk space is too low!"));
             }
+            // BTCOIL-PQ-001: record the tip in the "pqrules" marker first (synced), so that the marker is never
+            // behind the coins database. A crash between the two leaves the coins at the previous recorded tip,
+            // which the marker also holds.
+            if (m_chainman.m_pq_marker_armed && this == &m_chainman.ActiveChainstate()) {
+                const uint256 best{CoinsTip().GetBestBlock()};
+                if (best != m_chainman.m_pq_marker_tip) {
+                    if (!m_blockman.m_block_tree_db->WritePQRulesMarker(m_chainman.m_pq_marker_schedule, best, m_chainman.m_pq_marker_tip)) {
+                        return AbortNode(state, "Failed to write the post-quantum rules marker");
+                    }
+                    m_chainman.m_pq_marker_tip = best;
+                }
+            }
             // Flush the chainstate (which may refer to block index entries).
             if (!CoinsTip().Flush())
                 return AbortNode(state, "Failed to write to coin database");

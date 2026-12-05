@@ -12,7 +12,9 @@ the guard window). Without the marker:
 - tip at or past PQHeight: mainnet and testnet refuse to start (-reindex); regtest only warns, so that tests
   can change the schedule of an existing chain. A start that only warns does not write the marker.
 The marker records the schedule (PQHeight, Phase A, switch-off, guard window). Under another schedule it counts
-as missing.
+as missing. It also records the last two tips validated under the rules, written before each coins flush.
+Active-chain blocks above the highest common ancestor of a recorded tip and the active tip were accepted
+without the rules (a temporary downgrade, simulated here by a start without -pqheight) and are treated as above.
 """
 import re
 
@@ -23,14 +25,15 @@ from test_framework.util import assert_equal
 
 WARNING = "already has blocks from height 1, where post-quantum rules apply"
 CHECKED = "Post-quantum rules: blocks 1 to 50 follow them"
+CHECKING = "Post-quantum rules: checking"
 STALE = "Post-quantum rules: the marker was written for PQHeight"
 
 
 class PQRulesMarkerTest(BitcoinOilTestFramework):
     def set_test_params(self):
         self.setup_clean_chain = True
-        self.num_nodes = 4
-        self.extra_args = [[], ["-pqheight=3000"], [], []]
+        self.num_nodes = 6
+        self.extra_args = [[], ["-pqheight=3000"], [], [], [], []]
 
     def setup_network(self):
         self.setup_nodes()  # the nodes are not connected
@@ -83,13 +86,48 @@ class PQRulesMarkerTest(BitcoinOilTestFramework):
         self.stop_node(3)
         dirty.assert_start_raises_init_error(
             extra_args=["-pqheight=100"],
-            expected_msg=re.escape(f"Block 11 ({bad_hash}), accepted before this node was upgraded, violates the post-quantum rules (pq-output-premature)"),
+            expected_msg=re.escape(f"Block 11 ({bad_hash}), accepted by software without the post-quantum rules, violates them (pq-output-premature)"),
             match=ErrorMatch.PARTIAL_REGEX)
         self.start_node(3, extra_args=["-pqheight=100", "-reindex"])
         self.wait_until(lambda: dirty.getblockcount() == 10)
         dirty.syncwithvalidationinterfacequeue()
         assert_equal(dirty.getbestblockhash(), dirty.getblockhash(10))
         assert bad_hash not in [t["hash"] for t in dirty.getchaintips() if t["status"] == "active"]
+
+        self.log.info("Downgrade: blocks added without the rules above the recorded tip are checked")
+        down = self.nodes[4]
+        self.restart_node(4, extra_args=["-pqheight=100"])
+        self.generate(down, 10, sync_fun=self.no_op)
+        with down.assert_debug_log(expected_msgs=[], unexpected_msgs=[CHECKING]):
+            self.restart_node(4, extra_args=["-pqheight=100"])
+        self.restart_node(4, extra_args=[])  # no schedule: the marker is neither checked nor written
+        self.generate(down, 5, sync_fun=self.no_op)
+        with down.assert_debug_log(expected_msgs=["Post-quantum rules: blocks 11 to 15 follow them"], unexpected_msgs=[WARNING]):
+            self.restart_node(4, extra_args=["-pqheight=100"])
+        self.restart_node(4, extra_args=[])
+        bad_hash = self.generatetoaddress(down, 1, p2mr, sync_fun=self.no_op)[0]
+        self.generate(down, 2, sync_fun=self.no_op)
+        self.stop_node(4)
+        down.assert_start_raises_init_error(
+            extra_args=["-pqheight=100"],
+            expected_msg=re.escape(f"Block 16 ({bad_hash}), accepted by software without the post-quantum rules, violates them (pq-output-premature)"),
+            match=ErrorMatch.PARTIAL_REGEX)
+
+        self.log.info("Downgrade past PQHeight: a permissive (warn-only) start, then a strict one below PQHeight")
+        perm = self.nodes[5]
+        self.restart_node(5, extra_args=["-pqheight=100"])
+        self.generate(perm, 50, sync_fun=self.no_op)
+        self.restart_node(5, extra_args=[])
+        self.generate(perm, 70, sync_fun=self.no_op)  # height 120, past PQHeight
+        with perm.assert_debug_log(expected_msgs=["already has blocks from height 51, where post-quantum rules apply"]):
+            self.restart_node(5, extra_args=["-pqheight=100"])
+        self.generate(perm, 5, sync_fun=self.no_op)  # connected by a start that only warns: not recorded
+        perm.invalidateblock(perm.getblockhash(61))
+        assert_equal(perm.getblockcount(), 60)
+        with perm.assert_debug_log(expected_msgs=["Post-quantum rules: blocks 51 to 60 follow them"]):
+            self.restart_node(5, extra_args=["-pqheight=100"])
+        with perm.assert_debug_log(expected_msgs=[], unexpected_msgs=[CHECKING, WARNING]):
+            self.restart_node(5, extra_args=["-pqheight=100"])
 
 
 if __name__ == '__main__':
