@@ -702,22 +702,36 @@ void SendCoinsDialog::pasteEntry(const SendCoinsRecipient &rv)
     updateTabsAndLabels();
 }
 
-int SendCoinsDialog::prepareMigration(const QString& address, int max_inputs)
+// BTCOIL-PQ-001: the wallet's classical (not P2MR) coins that can be moved now. listCoins() leaves out
+// immature block rewards and unconfirmed coins from others; locked coins are left out here. MWEB coins are
+// paused by the upgrade and cannot be moved.
+static std::vector<std::pair<CAmount, AnyOutputID>> ClassicalCoins(WalletModel* model)
 {
-    if (!model) return 0;
-    clear();
-
-    // BTCOIL-PQ-001: the wallet's spendable classical (not P2MR) coins. MWEB coins are paused by the
-    // upgrade and cannot be moved. Ported from the Shibacoin post-quantum work.
     std::vector<std::pair<CAmount, AnyOutputID>> classical;
+    if (!model) return classical;
     for (const auto& group : model->wallet().listCoins()) {
         for (const auto& coin : group.second) {
             const interfaces::WalletTxOut& out = std::get<1>(coin);
             const AnyOutputID& id = std::get<0>(coin);
             if (out.is_spent || id.IsMWEB() || out.address.IsMWEB() || out.address.GetScript().IsPayToMerkleRoot()) continue;
+            if (model->wallet().isLockedCoin(id)) continue;
             classical.emplace_back(out.nValue, id);
         }
     }
+    return classical;
+}
+
+int SendCoinsDialog::migratableCoins() const
+{
+    return static_cast<int>(ClassicalCoins(model).size());
+}
+
+int SendCoinsDialog::prepareMigration(const QString& address, int max_inputs)
+{
+    if (!model) return 0;
+    clear();
+
+    std::vector<std::pair<CAmount, AnyOutputID>> classical = ClassicalCoins(model);
     // Largest first: if they do not all fit, the first payment moves the most value.
     std::stable_sort(classical.begin(), classical.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
 
