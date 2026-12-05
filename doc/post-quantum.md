@@ -225,6 +225,11 @@ not relayed.
 
 ## Known limitations
 
+- **No post-quantum multisig or scripts.** After the switch-off only single-key
+  P2MR outputs (the SLH-DSA leaf) can be spent. Multisig wallets, cold-storage
+  scripts and other classical scripts must move their balance to a single-key
+  `btco1z…` address before the switch-off, or the coins are frozen.
+
 - **No recovery of frozen coins** (see above).
 - **libbitcoinoilconsensus cannot check P2MR.** Its `verify_script` calls take
   one spent output, but a P2MR signature covers all of them (as with
