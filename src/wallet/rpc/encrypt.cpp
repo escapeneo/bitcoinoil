@@ -106,6 +106,10 @@ RPCHelpMan walletpassphrase()
         }
     }, nSleepTime);
 
+    // BTCOIL-PQ-001: if this unlock derived the post-quantum keys (an encrypted wallet past PQHeight without them),
+    // rescan the blocks from PQHeight now when there are few of them; otherwise rescanblockchain is needed.
+    pwallet->MaybeRescanAfterPQDerive();
+
     return UniValue::VNULL;
 },
     };

@@ -2109,6 +2109,9 @@ RPCHelpMan restorewallet()
     if (const PQScriptPubKeyMan* pq = WITH_LOCK(wallet->cs_wallet, return wallet->GetPQScriptPubKeyMan()); pq && pq->IsSetUp() && (wallet->IsLocked() || pq->TopUpBlockedByLock())) {
         warnings.push_back(strprintf(_("This wallet is locked, so no post-quantum keys beyond the %u after the last used one in the backup could be derived during the rescan. Coins sent to later post-quantum addresses may be missing: unlock the wallet and run rescanblockchain."), pq->GetLookahead()));
     }
+    if (WITH_LOCK(wallet->cs_wallet, return wallet->PQKeysPendingUnlock())) {
+        warnings.push_back(strprintf(_("This wallet is locked and has no post-quantum keys yet, so the rescan could not find its P2MR coins. Unlock it (walletpassphrase: the keys are derived from the master key) and run rescanblockchain %d."), Params().GetConsensus().PQHeight));
+    }
 
     UniValue obj(UniValue::VOBJ);
     obj.pushKV("name", wallet->GetName());
