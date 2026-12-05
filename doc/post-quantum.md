@@ -181,7 +181,25 @@ are removed.
 - Post-quantum inputs are large: about 2,023 virtual bytes each. Consolidate
   when fees are low and avoid many small outputs. A P2MR output below 6,198
   satoshis is dust at the default relay fee.
-- Wallets without private keys cannot create post-quantum keys.
+- Wallets without private keys cannot create post-quantum keys, so from
+  PQHeight they hand out no new address, also not for change. A payment
+  prepared in such a wallet (for example a PSBT for an offline signer) needs a
+  change address from the wallet that holds the keys (`changeAddress` in
+  `walletcreatefundedpsbt`).
+- A blank wallet (`createwallet` with `blank=true`) that imported a secret with
+  `importpqsecret` hands out post-quantum receive and change addresses once the
+  upgrade is active, and `keypoolrefill` derives its keys.
+- The commitment a locked wallet checks covers its stored post-quantum public
+  keys and its encrypted secret, not the address counters. A file whose
+  counters were set back (by damage or by someone with access to it) hands out
+  addresses again that were already given: a privacy loss, not a loss of coins.
+- An unencrypted wallet file whose post-quantum secret does not match its keys
+  (a damaged file) is not encrypted: `encryptwallet` and the GUI say why.
+  Restore a backup or move the coins to a new wallet.
+- Each post-quantum key takes tens of milliseconds to derive, for receive and
+  change addresses alike, and the wallet (and the node's block processing,
+  which waits for it) is busy meanwhile: `keypoolrefill 1000` takes about a
+  minute. Ask for what you need rather than the maximum.
 
 ## Miners and pools
 
@@ -217,6 +235,12 @@ are removed.
   `finalizepsbt` and `analyzepsbt` say why.
 - `decodescript` and `decoderawtransaction` report the type
   `witness_v2_p2mr`.
+- `signrawtransactionwithkey` cannot sign a post-quantum input (the key is in
+  the wallet that holds the secret); it keeps the witness that wallet put there
+  and reports an unsigned post-quantum input as an error.
+  `combinerawtransaction` keeps the first post-quantum witness that verifies.
+  Both judge completeness by the rules of the next block: after the switch-off
+  a classical input is never complete, however well it is signed.
 
 ## RPC fields
 
@@ -229,6 +253,26 @@ are removed.
 | `exportpqsecret` | `secret`, `fingerprint`, `receive_index`, `change_index` |
 | `importpqsecret` | arguments `secret`, `receive_index`, `change_index`, `rescan`, `fingerprint`, `replace_unused` |
 | `exitmweb` | arguments `address`, `fee_rate` |
+
+## Notes for wallet and protocol developers
+
+- A P2MR output commits to a Merkle tree of leaves. Never create a tree of
+  depth 0 (a single leaf whose control block has no sibling): as in BIP 360
+  such an output can be spent by anyone until the switch-off, and is frozen
+  from it on. The wallet always pairs the post-quantum leaf with a padding
+  leaf, so its trees have depth 1.
+- Leaf versions other than the post-quantum one (`0xc2`) are left open until
+  the switch-off, so that a soft fork can give one a meaning (for example
+  another signature scheme). From the switch-off every other leaf version
+  fails. A new scheme must therefore be defined, as a soft fork, before the
+  switch-off; adding one later is a hard fork.
+- The switch-off rule (`SCRIPT_VERIFY_NO_EC`) assumes the witness rules are
+  enforced: the node only schedules it where segwit is active at PQHeight.
+  Software that builds its own script flag sets must not use it without
+  `SCRIPT_VERIFY_WITNESS`.
+- The PSBT and wallet checks after the switch-off (`ClassifySpendAfterECOff`)
+  judge a post-quantum leaf as consensus does: its key length and algorithm,
+  one signature of the right size, and the Merkle path.
 
 ## Relay policy
 
