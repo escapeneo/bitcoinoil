@@ -84,6 +84,10 @@ public:
     util::Result<CTxDestination> GetNewDestination(const OutputType type) override;
     util::Result<CTxDestination> GetReservedDestination(const OutputType type, const bool internal, int64_t& index, CKeyPool& keypool) override;
     isminetype IsMine(const GenericAddress& script) const override;
+    //! True if `script` is the address of a key this wallet handed out (or found used): its index is below the
+    //! account's next index, which is written to the database before an address is handed out. A key that is
+    //! only derived ahead (keypool) is IsMine but not handed out.
+    bool IsHandedOut(const CScript& script) const;
     bool CheckDecryptionKey(const CKeyingMaterial& master_key, bool accept_no_keys = false) override;
     bool Encrypt(const CKeyingMaterial& master_key, WalletBatch* batch) override;
     //! Derive keys up to `size` (or the lookahead if 0) past the next index of each account. Needs the

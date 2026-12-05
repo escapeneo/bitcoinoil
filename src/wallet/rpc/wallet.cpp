@@ -1017,12 +1017,15 @@ static RPCHelpMan getauxblock()
                 LOCK(pwallet->cs_wallet);
                 auto it = g_getauxblock_destinations.find(pwallet.get());
                 // The cached payout must still be spendable by this very wallet: never a script that is only
-                // watched, and a P2MR one only if the post-quantum key manager holds its key.
+                // watched, and a P2MR one only if the post-quantum key manager holds its key AND handed it out
+                // (index below the counter on disk). IsMine alone is not enough: a key derived ahead is IsMine too,
+                // and handing it out from the cache would not advance the counter (the cache is per wallet
+                // instance, so a reloaded wallet starts afresh; this is the second line of defence).
                 const auto still_ours = [&](const CTxDestination& dest) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet) {
                     const CScript script{GetScriptForDestination(dest)};
                     if (script.IsPayToMerkleRoot()) {
                         const PQScriptPubKeyMan* pq_man = pwallet->GetPQScriptPubKeyMan();
-                        return pq_man && pq_man->IsMine(script) == ISMINE_SPENDABLE;
+                        return pq_man && pq_man->IsMine(script) == ISMINE_SPENDABLE && pq_man->IsHandedOut(script);
                     }
                     return (pwallet->IsMine(dest) & ISMINE_SPENDABLE) != 0;
                 };

@@ -618,6 +618,13 @@ isminetype PQScriptPubKeyMan::IsMine(const GenericAddress& script) const
     return m_scripts.count(script.GetScript()) ? ISMINE_SPENDABLE : ISMINE_NO;
 }
 
+bool PQScriptPubKeyMan::IsHandedOut(const CScript& script) const
+{
+    LOCK(cs_pq);
+    const auto it = m_scripts.find(script);
+    return it != m_scripts.end() && it->second.second < m_next[it->second.first];
+}
+
 std::vector<WalletDestination> PQScriptPubKeyMan::MarkUnusedAddresses(const GenericAddress& script)
 {
     if (script.IsMWEB()) return {};
