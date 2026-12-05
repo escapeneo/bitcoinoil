@@ -116,9 +116,11 @@ are removed.
   secret into a new wallet: `importdescriptors` for the classical keys, then
   `importpqsecret`. The wallet derives 100 keys ahead for receiving and 100 for
   change (`-pqkeypool`), and a rescan derives further as it finds used ones.
-  An unlocked rescan that derived more keys scans the same blocks again, until
-  a pass finds no new address in use, so addresses paid out of order are found
-  as long as each is within 100 of one found before it;
+  An unlocked rescan whose blocks had addresses in use beyond the known ones
+  (so it derived more keys) scans the same blocks again, until a pass finds no
+  new address in use (at most 20 passes; addresses handed out meanwhile do not
+  count), so addresses paid out of order are found as long as each is within
+  100 of one found before it;
   coins beyond a larger gap need `keypoolrefill` with a larger number and then
   `rescanblockchain`. A wallet loaded while the node is still below PQHeight
   (initial sync) has its stored keys and derives more before its rescan when it

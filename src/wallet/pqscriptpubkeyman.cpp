@@ -686,6 +686,7 @@ std::vector<WalletDestination> PQScriptPubKeyMan::MarkUnusedAddresses(const Gene
             LogPrintf("ERROR: could not record that post-quantum address %u/%u was used.\n", account, index);
         }
         m_next[account] = index + 1;
+        ++m_used_found;
         m_reserved[account].erase(m_reserved[account].begin(), m_reserved[account].lower_bound(m_next[account]));
         if (!TopUp() && m_topup_blocked_by_lock) {
             // Locked: the keys cannot follow the addresses found in use. Coins on addresses beyond the stored keys
@@ -696,6 +697,12 @@ std::vector<WalletDestination> PQScriptPubKeyMan::MarkUnusedAddresses(const Gene
         if (ExtractDestination(it->first, dest)) result.push_back({dest, account == ACCOUNT_CHANGE});
     }
     return result;
+}
+
+uint64_t PQScriptPubKeyMan::GetUsedAddressesFound() const
+{
+    LOCK(cs_pq);
+    return m_used_found;
 }
 
 bool PQScriptPubKeyMan::CanGetAddresses(const KeyPurpose purpose) const

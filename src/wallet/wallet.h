@@ -544,6 +544,14 @@ public:
         uint256 last_failed_block;
     };
     ScanResult ScanForWalletTransactions(const uint256& start_block, int start_height, std::optional<int> max_height, const WalletRescanReserver& reserver, bool fUpdate, const bool save_progress);
+    //! BTCOIL-PQ-001: most passes of one rescan over the same blocks while each finds post-quantum addresses in use
+    //! beyond the keys derived before it (each pass extends the keys by the lookahead past the last one found).
+    static constexpr int MAX_PQ_RESCAN_PASSES{20};
+private:
+    //! One pass of ScanForWalletTransactions over the blocks. `pq_extended` is set if a scanned block had a
+    //! post-quantum address in use at or past the account's next index (which derives more keys).
+    ScanResult ScanBlocks(const uint256& start_block, int start_height, std::optional<int> max_height, const WalletRescanReserver& reserver, bool fUpdate, const bool save_progress, bool& pq_extended);
+public:
     void transactionRemovedFromMempool(const CTransactionRef& tx, MemPoolRemovalReason reason) override;
     /** Set the next time this wallet should resend transactions to 12-36 hours from now, ~1 day on average. */
     void SetNextResend() { m_next_resend = GetDefaultNextResend(); }

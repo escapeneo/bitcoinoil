@@ -138,6 +138,9 @@ public:
     void FinishRescan(int start_height, uint64_t token);
     void LoadRescanFrom(int from_height);
     std::vector<WalletDestination> MarkUnusedAddresses(const GenericAddress& script) override;
+    //! How many times MarkUnusedAddresses found an address in use at or past its account's next index (and so moved
+    //! the counter and derived keys after it). A rescan compares it before and after each block it processes.
+    uint64_t GetUsedAddressesFound() const;
     bool CanGetAddresses(const KeyPurpose purpose) const override;
     bool HavePrivateKeys() const override { return IsSetUp(); }
     unsigned int GetKeyPoolSize() const override;
@@ -182,6 +185,7 @@ private:
     bool m_rescan_needed GUARDED_BY(cs_pq){false};      //!< pending, not recorded yet
     std::optional<int> m_rescan_from GUARDED_BY(cs_pq); //!< recorded ("pqrescan")
     uint64_t m_rescan_epoch GUARDED_BY(cs_pq){0};       //!< counts MarkRescanPending calls
+    uint64_t m_used_found GUARDED_BY(cs_pq){0};         //!< see GetUsedAddressesFound
     //! Commitment to the stored public keys and the encrypted secret (record "pqkeyshash"), written whenever they
     //! were derived or checked with the secret. A locked wallet, which cannot re-derive them or decrypt the
     //! secret, hands out an address only if the stored records still match it.

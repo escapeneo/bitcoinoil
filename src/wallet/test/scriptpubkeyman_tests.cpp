@@ -5,6 +5,7 @@
 #include <key.h>
 #include <key_io.h>
 #include <script/descriptor.h>
+#include <script/p2mr.h>
 #include <script/standard.h>
 #include <test/util/setup_common.h>
 #include <util/strencodings.h>
@@ -186,6 +187,51 @@ BOOST_AUTO_TEST_CASE(PQChangeReservation)
     const auto d = pq->GetReservedDestination(OutputType::BECH32, true, id, keypool);
     BOOST_REQUIRE(d);
     BOOST_CHECK(!(*d == *a) && !(*d == *b));
+}
+
+// A rescan passes over the same blocks again only if the blocks it scanned had post-quantum addresses in use beyond
+// the counters. Addresses handed out meanwhile (getnewaddress, getauxblock, kept change) do not count: on a busy
+// wallet they would make the rescan start over again and again.
+BOOST_AUTO_TEST_CASE(PQUsedAddressesFoundCountsOnlyAddressesFoundInUse)
+{
+    CWallet wallet(m_node.chain.get(), "", CreateMockWalletDatabase());
+    wallet.m_pq_lookahead = 3;
+    LOCK(wallet.cs_wallet);
+    auto created = wallet.GetOrCreatePQScriptPubKeyMan();
+    BOOST_REQUIRE(created);
+    PQScriptPubKeyMan* pq = *created;
+    BOOST_CHECK_EQUAL(pq->GetUsedAddressesFound(), 0U);
+
+    // Handed out: the counter moves, the count does not.
+    const auto first = pq->GetNewDestination(OutputType::BECH32);
+    BOOST_REQUIRE(first);
+    int64_t index;
+    CKeyPool keypool;
+    const auto change = pq->GetReservedDestination(OutputType::BECH32, true, index, keypool);
+    BOOST_REQUIRE(change);
+    pq->KeepDestination(index, OutputType::BECH32);
+    BOOST_CHECK_EQUAL(pq->GetNextIndex(PQScriptPubKeyMan::ACCOUNT_RECEIVE), 1U);
+    BOOST_CHECK_EQUAL(pq->GetNextIndex(PQScriptPubKeyMan::ACCOUNT_CHANGE), 1U);
+    BOOST_CHECK_EQUAL(pq->GetUsedAddressesFound(), 0U);
+
+    // An address that was handed out already, found in use: nothing new.
+    pq->MarkUnusedAddresses(GenericAddress{GetScriptForDestination(*first)});
+    BOOST_CHECK_EQUAL(pq->GetUsedAddressesFound(), 0U);
+
+    // An address derived ahead (index 2), found in use: the counter moves past it and the count goes up.
+    CKeyingMaterial secret;
+    slhdsa::PublicKey check;
+    uint32_t next_receive, next_change;
+    BOOST_REQUIRE(pq->ExportSecret(secret, check, next_receive, next_change));
+    slhdsa::SecretKey sk;
+    slhdsa::PublicKey pk;
+    BOOST_REQUIRE(p2mr::DeriveKey(secret, PQScriptPubKeyMan::ACCOUNT_RECEIVE, 2, sk, pk));
+    const CScript ahead{p2mr::BuildSingleKeyOutput(pk).script_pubkey};
+    BOOST_CHECK(pq->MarkUnusedAddresses(GenericAddress{ahead}).size() == 1);
+    BOOST_CHECK_EQUAL(pq->GetNextIndex(PQScriptPubKeyMan::ACCOUNT_RECEIVE), 3U);
+    BOOST_CHECK_EQUAL(pq->GetUsedAddressesFound(), 1U);
+    pq->MarkUnusedAddresses(GenericAddress{ahead}); // found again: nothing new
+    BOOST_CHECK_EQUAL(pq->GetUsedAddressesFound(), 1U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
