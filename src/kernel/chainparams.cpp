@@ -560,7 +560,7 @@ public:
         if (!consensus.IsPQScheduleSane(COINBASE_MATURITY)) {
             // BTCOIL-PQ-001: allowed on regtest so that tests run through the stages in a few blocks. Mainnet
             // and testnet refuse such a schedule.
-            LogPrintf("Warning: this regtest post-quantum schedule (%d, %d, %d) would not be accepted on mainnet: the stages must be ordered, start at or after segwit, and leave at least %d blocks between Phase A and the classical switch-off.\n",
+            LogPrintf("Warning: this regtest post-quantum schedule (%d, %d, %d) would not be accepted on mainnet: the stages must be ordered, start at or after segwit, BIP65 (CHECKLOCKTIMEVERIFY) and CSV (or their opcodes do nothing in P2MR script leaves at first), and leave at least %d blocks between Phase A and the classical switch-off.\n",
                       consensus.PQHeight, consensus.PQPhaseAHeight, consensus.PQECOffHeight, COINBASE_MATURITY + Consensus::Params::PQ_MIN_BLOCKS_AFTER_MATURITY);
         }
 

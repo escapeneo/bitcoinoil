@@ -219,7 +219,8 @@ struct Params {
     /** Default distance of the classical switch-off from PQHeight: about 4 weeks (6,720 blocks, 28 days of
      *  240 blocks). It must leave the maturity gap after Phase A (checked in kernel/chainparams.cpp). */
     static constexpr int PQ_DEFAULT_EC_OFF_DELAY{6720};
-    /** Whether the three heights are ordered and leave that gap. A disabled upgrade is sane. Checked at
+    /** Whether the three heights are ordered and leave that gap, and segwit, BIP65 and CSV are active by
+     *  PQHeight. A disabled upgrade is sane. Checked at
      *  start-up for mainnet and testnet; regtest may use shorter schedules for tests. */
     bool IsPQScheduleSane(int coinbase_maturity) const
     {
@@ -228,6 +229,8 @@ struct Params {
         if (PQHeight == never) return PQPhaseAHeight == never && PQECOffHeight == never;
         // P2MR is a witness program: before segwit an output to it could be spent by anyone.
         if (PQHeight < SegwitHeight) return false;
+        // A P2MR script leaf runs under the block's script flags: its timelocks must be enforced from activation.
+        if (PQHeight < BIP65Height || PQHeight < CSVHeight) return false;
         if (PQPhaseAHeight < 1) return false; // the genesis block pays a classical script
         if (PQHeight > PQPhaseAHeight || PQPhaseAHeight > PQECOffHeight) return false;
         return int64_t{PQECOffHeight} - PQPhaseAHeight >= int64_t{coinbase_maturity} + PQ_MIN_BLOCKS_AFTER_MATURITY;

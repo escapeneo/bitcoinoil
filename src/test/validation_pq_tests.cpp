@@ -390,6 +390,8 @@ BOOST_AUTO_TEST_CASE(pq_schedule_sanity)
 {
     Consensus::Params p;
     p.SegwitHeight = 0;
+    p.BIP65Height = 0;
+    p.CSVHeight = 0;
     BOOST_CHECK(p.IsPQScheduleSane(COINBASE_MATURITY)); // disabled
     // Disabled means all three heights: a later stage without PQHeight is not sane.
     p.PQPhaseAHeight = 2000;
@@ -411,6 +413,15 @@ BOOST_AUTO_TEST_CASE(pq_schedule_sanity)
     p.SegwitHeight = 10;
     BOOST_CHECK(!p.IsPQScheduleSane(COINBASE_MATURITY));
     p.SegwitHeight = 0;
+    // Nor before BIP65 or CSV: OP_CHECKLOCKTIMEVERIFY and OP_CHECKSEQUENCEVERIFY would be NOPs in P2MR
+    // script leaves at first.
+    p.BIP65Height = 1;
+    BOOST_CHECK(!p.IsPQScheduleSane(COINBASE_MATURITY));
+    p.BIP65Height = 0;
+    p.CSVHeight = 1;
+    BOOST_CHECK(!p.IsPQScheduleSane(COINBASE_MATURITY));
+    p.CSVHeight = 0;
+    BOOST_CHECK(p.IsPQScheduleSane(COINBASE_MATURITY));
     // The guard window: the PQ_PRE_ACTIVATION_GUARD blocks below PQHeight, clipped at the genesis block.
     p.PQHeight = 5000;
     p.PQPhaseAHeight = 7016;

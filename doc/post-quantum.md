@@ -23,7 +23,7 @@ stages, switches the classical signatures off.
 | Leaf version | `0xc2`, leaf script `0x01` followed by the 32-byte public key |
 | Sighash | the BIP 341/342 tapscript sighash, `SIGHASH_DEFAULT` only |
 | Wallet output | a two-leaf tree: the SLH-DSA leaf and an `OP_RETURN` padding leaf (depth 1, never anyone-can-spend) |
-| Requires | segwit active at the activation height |
+| Requires | segwit, BIP65 and CSV active at the activation height |
 
 A post-quantum leaf runs no script: one signature, one verification. Tapscript
 leaves (`0xc0`) inside a P2MR tree are valid until the switch-off; after it
@@ -55,8 +55,10 @@ the guard window starts about 2 days after the release.
   set; they are not destroyed or moved, and their keys remain in the owner's
   wallet.
 
-The node checks the schedule at start-up (`IsPQScheduleSane`): segwit must be
-active at PQHeight, the stages must be in order, Phase A cannot be the genesis
+The node checks the schedule at start-up (`IsPQScheduleSane`): segwit, BIP65
+(`OP_CHECKLOCKTIMEVERIFY`) and CSV must be active at PQHeight (a tapscript leaf
+in a P2MR tree runs under the block's script flags, and its timelocks would do
+nothing otherwise; on mainnet all three are active from the genesis block), the stages must be in order, Phase A cannot be the genesis
 block, and the switch-off must come at least the coinbase maturity (100) plus
 1,440 blocks after Phase A. The last classical block reward is in the block
 before Phase A, so every mined coin matures and can still be moved. The
@@ -279,6 +281,10 @@ are removed.
 - The PSBT and wallet checks after the switch-off (`ClassifySpendAfterECOff`)
   judge a post-quantum leaf as consensus does: its key length and algorithm,
   one signature of the right size, and the Merkle path.
+- `-assumevalid` skips the script checks, P2MR ones included, of the given
+  block and its ancestors, as for any other script; the other post-quantum
+  rules (output types, the guard window, the coinbase rule of Phase A) are
+  always checked.
 
 ## Relay policy
 
@@ -334,6 +340,10 @@ bitcoinoild -regtest -pqheight=110 -pqphaseadelay=5 -pqecoffdelay=10
 
 `-pqphaseadelay` and `-pqecoffdelay` are counted from `-pqheight` and default to
 2,016 and 6,720. Regtest accepts short schedules (with a warning) for testing.
-The guard window (720 blocks) applies on regtest too. The script
+The guard window (720 blocks) applies on regtest too. The values must be whole
+numbers (anything else is refused at start-up). Regtest activates BIP65 and
+CSV at height 1, so `-pqheight=0` only warns. A block rejected under one
+schedule stays marked invalid when the schedule of an existing regtest chain is
+changed: clear it with `reconsiderblock`, or start a new chain. The script
 `contrib/pq-testing/pq-regtest-walkthrough.sh` runs all three stages in about
 130 blocks, and the functional tests `feature_pq_*.py` cover the life cycle.
