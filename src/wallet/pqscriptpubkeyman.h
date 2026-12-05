@@ -80,7 +80,8 @@ public:
     //! One exception: before activation (`replace_refused_from` is nullopt: the next block is below PQHeight and
     //! the node is not syncing) a different secret replaces the existing one if it was never used: both next
     //! indexes are 0 and `seen_on_chain` (the caller looked at the wallet's transactions) is false. From
-    //! activation on it is refused, with the height in `replace_refused_from`.
+    //! activation on it is refused, with the height in `replace_refused_from`, unless the caller was told to replace
+    //! an unused secret explicitly (importpqsecret replace_unused): then it passes nullopt too.
     //! Returns an error, or nullopt on success. The caller rescans.
     std::optional<bilingual_str> ImportSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change, bool seen_on_chain = true, std::optional<int> replace_refused_from = 0);
     //! True if any post-quantum record was loaded or created (complete or not).

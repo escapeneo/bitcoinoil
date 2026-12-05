@@ -3471,7 +3471,7 @@ bilingual_str CWallet::PQRescanWarning() const
                      from.value_or(Params().GetConsensus().PQHeight), Params().GetConsensus().PQHeight);
 }
 
-std::optional<bilingual_str> CWallet::ImportPQSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change)
+std::optional<bilingual_str> CWallet::ImportPQSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change, bool replace_unused)
 {
     LOCK(cs_wallet);
     if (IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
@@ -3485,11 +3485,12 @@ std::optional<bilingual_str> CWallet::ImportPQSecret(const CKeyingMaterial& secr
         pq = &LoadPQScriptPubKeyMan();
     }
     // ImportSecret replaces an existing (unused) secret only before activation: the wallet's next block and the
-    // node's are below PQHeight, and the node is not in initial sync (the network may be past PQHeight).
+    // node's are below PQHeight, and the node is not in initial sync (the network may be past PQHeight). After that
+    // only with replace_unused: the user states that no copy of this wallet handed out one of its addresses.
     const int pq_height{Params().GetConsensus().PQHeight};
     const std::optional<int> chain_height{chain().getHeight()};
     const bool before_activation{!IsPQActive() && (!chain_height || *chain_height + 1 < pq_height) && !chain().isInitialBlockDownload()};
-    auto error = pq->ImportSecret(secret, next_receive, next_change, PQKeysSeenOnChain(*pq), before_activation ? std::nullopt : std::optional<int>{pq_height});
+    auto error = pq->ImportSecret(secret, next_receive, next_change, PQKeysSeenOnChain(*pq), before_activation || replace_unused ? std::nullopt : std::optional<int>{pq_height});
     if (!error) WalletLogPrintf("Imported a post-quantum (P2MR) secret.\n");
     return error;
 }

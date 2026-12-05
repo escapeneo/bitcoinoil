@@ -44,6 +44,7 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "importpqsecret", 1, "receive_index"},
     { "importpqsecret", 2, "change_index"},
     { "importpqsecret", 3, "rescan"},
+    { "importpqsecret", 5, "replace_unused"},
     { "sendtoaddress", 1, "amount" },
     { "sendtoaddress", 4, "subtractfeefromamount" },
     { "sendtoaddress", 5 , "replaceable" },

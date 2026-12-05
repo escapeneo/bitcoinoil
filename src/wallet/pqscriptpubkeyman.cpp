@@ -405,7 +405,7 @@ std::optional<bilingual_str> PQScriptPubKeyMan::ImportSecret(const CKeyingMateri
         // Replacing a secret is allowed only before activation, while no wallet can hand out a P2MR address: after
         // it, a zero counter here does not prove that another copy of this wallet never handed one out.
         if (replace_refused_from) {
-            return strprintf(_("This wallet already holds a different post-quantum secret, and the post-quantum upgrade is active (from block %d) or the node is still syncing: a secret is replaced only before activation, because another copy of this wallet may already have handed out its addresses. Import it into a new wallet (createwallet), not into this one."), *replace_refused_from);
+            return strprintf(_("This wallet already holds a different post-quantum secret, and the post-quantum upgrade is active (from block %d) or the node is still syncing: a secret is replaced only before activation, because another copy of this wallet may already have handed out its addresses. Import it into a new wallet (createwallet), not into this one; or, only if no copy of this wallet ever handed out a post-quantum address, pass replace_unused=true."), *replace_refused_from);
         }
         if (m_next[ACCOUNT_RECEIVE] != 0 || m_next[ACCOUNT_CHANGE] != 0 || seen_on_chain) {
             return _("This wallet already holds a different post-quantum secret that has been used. Import it into a new wallet (createwallet), not into this one.");

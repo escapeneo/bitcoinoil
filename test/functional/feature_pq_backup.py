@@ -93,7 +93,7 @@ class PQBackupTest(BitcoinOilTestFramework):
             assert "exportpqsecret" in info["pq_backup_warning"]
             early_exports[name] = w.exportpqsecret()
 
-        self.log.info("From activation on a different secret is never replaced, even an unused one")
+        self.log.info("From activation on a different secret is not replaced, even an unused one, without replace_unused")
         third = secrets["pre_third"]
         assert_raises_rpc_error(-4, "replaced only before activation", pre.importpqsecret, third["secret"], 0, 0, False)
         node.createwallet("post")
@@ -101,6 +101,15 @@ class PQBackupTest(BitcoinOilTestFramework):
         post.keypoolrefill()
         assert_equal(post.exportpqsecret()["receive_index"], 0)
         assert_raises_rpc_error(-4, "replaced only before activation", post.importpqsecret, third["secret"], 0, 0, False)
+        assert_raises_rpc_error(-4, "pass replace_unused=true", post.importpqsecret, third["secret"], 0, 0, False)
+        self.log.info("...with replace_unused an unused one is replaced; a used one never")
+        post.importpqsecret(third["secret"], 0, 0, False, third["fingerprint"], True)
+        assert_equal(post.exportpqsecret()["secret"], third["secret"])
+        node.createwallet("post_used")
+        post_used = node.get_wallet_rpc("post_used")
+        post_used.getnewaddress()
+        assert_raises_rpc_error(-4, "has been used", post_used.importpqsecret, third["secret"], 0, 0, False, third["fingerprint"], True)
+        node.unloadwallet("post_used")
         self.log.info("...but a wallet without post-quantum keys accepts one at any time")
         node.createwallet(wallet_name="post_blank", blank=True)
         node.get_wallet_rpc("post_blank").importpqsecret(third["secret"], 0, 0, False, third["fingerprint"])

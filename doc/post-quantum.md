@@ -139,7 +139,11 @@ are removed.
   the node is not in initial sync), and only if that secret handed out no
   address and none of its keys was seen on chain: after activation a zero
   counter does not prove that another copy of the wallet never handed out an
-  address, so the import is refused (import into a new wallet instead).
+  address, so the import is refused (import into a new wallet instead) unless
+  the sixth argument `replace_unused` is true: use it only if no copy of the
+  wallet ever handed out a post-quantum address. A used secret is never
+  replaced. Counters go up to 2^30 + 100,000 (issuance limit plus the largest
+  `-pqkeypool`).
   Counters from an old export are a lower bound: if more addresses were handed
   out since, give larger numbers. Anyone who learns the secret can spend the
   wallet's P2MR coins: keep it offline, like a seed. Both commands are left out
@@ -210,7 +214,7 @@ are removed.
 | `getwalletinfo` | `pq_keys`, `pq_keypoolsize`, `pq_secret_from_master`, `pq_secret_warning`, `pq_backup_warning`, `pq_rescan_needed`, `pq_rescan_from` |
 | `getbalances` | `mine.classical`, `mine.classical_immature`, `mine.frozen`, `mine.mweb_exit`, `mine.classical_switchoff_height`, `mine.classical_blocks_left`, `watchonly.frozen` |
 | `exportpqsecret` | `secret`, `fingerprint`, `receive_index`, `change_index` |
-| `importpqsecret` | arguments `secret`, `receive_index`, `change_index`, `rescan`, `fingerprint` |
+| `importpqsecret` | arguments `secret`, `receive_index`, `change_index`, `rescan`, `fingerprint`, `replace_unused` |
 | `exitmweb` | arguments `address`, `fee_rate` |
 
 ## Relay policy

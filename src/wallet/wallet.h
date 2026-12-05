@@ -896,7 +896,9 @@ public:
     //! rule height on), instead of only when the next block starts a stage.
     void AbandonTransactionsInvalidAfterPQStage(bool at_load = false) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! Import a post-quantum secret (importpqsecret). Returns an error, or nullopt on success. The caller rescans.
-    std::optional<bilingual_str> ImportPQSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change);
+    //! `replace_unused`: from activation on, replace a different secret that was never used (zero counters, no key
+    //! seen on chain) anyway; before activation that is done without it.
+    std::optional<bilingual_str> ImportPQSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change, bool replace_unused = false);
     //! True if the next block is at or after PQHeight: new receive and change addresses must be P2MR.
     bool IsPQActive() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! True if the post-quantum upgrade is scheduled and the next block is at most PQ_PREPARE_BLOCKS before

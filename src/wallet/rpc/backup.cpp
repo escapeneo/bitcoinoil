@@ -169,7 +169,8 @@ RPCHelpMan importpqsecret()
         "\nImport a post-quantum (P2MR) secret exported with exportpqsecret, then rescan the blockchain.\n"
         "Into a wallet without post-quantum keys (at any time), or into the wallet that already holds this same secret\n"
         "(then only the next address indexes move forward). A different secret that was never used is replaced only while\n"
-        "the next block is below the post-quantum activation height (and the node is not syncing); after that, refused.\n"
+        "the next block is below the post-quantum activation height (and the node is not syncing); after that, only with\n"
+        "replace_unused=true (no copy of this wallet may ever have handed out one of its addresses).\n"
         "The rescan derives keys ahead as it finds used addresses." +
         HELP_REQUIRING_PASSPHRASE,
         {
@@ -178,6 +179,7 @@ RPCHelpMan importpqsecret()
             {"change_index", RPCArg::Type::NUM, RPCArg::Default{0}, "The next change address index, from exportpqsecret"},
             {"rescan", RPCArg::Type::BOOL, RPCArg::Default{true}, "Rescan the blockchain for coins of the imported keys"},
             {"fingerprint", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "The fingerprint from exportpqsecret (8 hex characters). If given, a secret with another fingerprint is refused"},
+            {"replace_unused", RPCArg::Type::BOOL, RPCArg::Default{false}, "From activation on, replace a different post-quantum secret of this wallet that was never used (both next indexes 0, no key seen on chain). Only if no copy of this wallet ever handed out a post-quantum address: coins sent to such an address would be lost to this wallet. Before activation such a secret is replaced without it"},
         },
         RPCResult{RPCResult::Type::NONE, "", ""},
         RPCExamples{HelpExampleCli("importpqsecret", "\"<secret>\" 12 5") + HelpExampleCli("importpqsecret", "\"<secret>\" 12 5 true \"<fingerprint>\"") + HelpExampleRpc("importpqsecret", "\"<secret>\", 12, 5")},
@@ -222,7 +224,8 @@ RPCHelpMan importpqsecret()
         if (rescan && !reserver.reserve()) {
             throw JSONRPCError(RPC_WALLET_ERROR, "Wallet is currently rescanning. Abort existing rescan or wait.");
         }
-        if (const auto error = pwallet->ImportPQSecret(secret, next_receive, next_change)) {
+        const bool replace_unused{!request.params[5].isNull() && request.params[5].get_bool()};
+        if (const auto error = pwallet->ImportPQSecret(secret, next_receive, next_change, replace_unused)) {
             throw JSONRPCError(RPC_WALLET_ERROR, error->original);
         }
     }
