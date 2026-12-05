@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -91,7 +92,11 @@ public:
     std::optional<std::string> ValidateLoadedState() const;
 
     util::Result<CTxDestination> GetNewDestination(const OutputType type) override;
+    //! Reserves the next unused index of the account in memory only: KeepDestination records it as used,
+    //! ReturnDestination gives it back (a transaction built without change, or not committed).
     util::Result<CTxDestination> GetReservedDestination(const OutputType type, const bool internal, int64_t& index, CKeyPool& keypool) override;
+    void KeepDestination(int64_t index, const OutputType& type) override;
+    void ReturnDestination(int64_t index, const KeyPurpose purpose, const CTxDestination& addr) override;
     isminetype IsMine(const GenericAddress& script) const override;
     //! True if `script` is the address of a key this wallet handed out (or found used): its index is below the
     //! account's next index, which is written to the database before an address is handed out. A key that is
@@ -196,6 +201,8 @@ private:
     std::map<std::pair<uint32_t, uint32_t>, slhdsa::PublicKey> m_keys GUARDED_BY(cs_pq);
     std::map<CScript, std::pair<uint32_t, uint32_t>> m_scripts GUARDED_BY(cs_pq);
     uint32_t m_next[2] GUARDED_BY(cs_pq){0, 0};
+    //! Indexes at or after m_next handed out by GetReservedDestination, not kept or returned yet (memory only).
+    std::set<uint32_t> m_reserved[2] GUARDED_BY(cs_pq);
     PQSecretOrigin m_origin GUARDED_BY(cs_pq){PQSecretOrigin::NONE};
     CKeyID m_origin_master_id GUARDED_BY(cs_pq);
 
@@ -206,7 +213,11 @@ private:
     //! does not match (a corrupted record must never become an address). Returns false if the secret
     //! itself does not match the check key.
     bool VerifyUnissuedKeys(const CKeyingMaterial& secret, WalletBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
-    util::Result<CTxDestination> NextDestination(uint32_t account, uint32_t* index_out = nullptr) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
+    //! reserve: do not record the index as used, only hold it in m_reserved until it is kept or returned.
+    util::Result<CTxDestination> NextDestination(uint32_t account, uint32_t* index_out = nullptr, bool reserve = false) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
+    //! Record index as used (the next index becomes index + 1, if that is higher). Returns false on a write error,
+    //! in which case the index stays reserved, so that this session does not hand it out again.
+    bool MarkIndexUsed(uint32_t account, uint32_t index) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
     //! replace: erase the existing records (keys and origin) in the same transaction (only for the exception of
     //! ImportSecret).
     bool SetupFromSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change, bool replace = false) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);

@@ -938,6 +938,14 @@ util::Result<CreatedTransactionResult> CreateTransaction(
         TRACE1(coin_selection, attempting_aps_create_tx, wallet.GetName().c_str());
         CCoinControl tmp_cc = coin_control;
         tmp_cc.m_avoid_partial_spends = true;
+        // BTCOIL-PQ-001: only one of the two transactions is used. Let the alternative pay post-quantum change to
+        // the same address instead of reserving (and keeping) another change index; classical keys behave as before.
+        CTxDestination first_change;
+        if (txr_ungrouped.change_pos.IsBTC() && std::holds_alternative<CNoDestination>(coin_control.destChange) &&
+            txr_ungrouped.tx.vout[txr_ungrouped.change_pos.ToBTC()].scriptPubKey.IsPayToMerkleRoot() &&
+            ExtractDestination(txr_ungrouped.tx.vout[txr_ungrouped.change_pos.ToBTC()].scriptPubKey, first_change)) {
+            tmp_cc.destChange = first_change;
+        }
         auto txr_grouped = TxBuilder::New(wallet, tmp_cc, vecSend, opt_change_pos)->Build(nVersion, nLockTime, sign);
         // if fee of this alternative one is within the range of the max fee, we use this one
         const bool use_aps{txr_grouped.has_value() ? (txr_grouped->fee <= txr_ungrouped.fee + wallet.m_max_aps_fee) : false};

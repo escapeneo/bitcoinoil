@@ -118,6 +118,19 @@ are removed.
   `rescanblockchain`. A wallet loaded while the node is still below PQHeight
   (initial sync) has its stored keys and derives more before its rescan when it
   is unlocked.
+- **Change addresses.** From PQHeight change goes to post-quantum addresses,
+  numbered by `change_index`. A post-quantum change address is used up only by
+  a transaction that pays change: a transaction without change gives it back,
+  and the alternative the wallet builds to compare fees (avoid-partial-spends)
+  reuses the change address of the first one (if the alternative is sent and
+  has no change, that address stays used up). One address can also be skipped
+  when a built transaction is then refused by the post-quantum output rules.
+  `fundrawtransaction`, `walletcreatefundedpsbt`, `getrawchangeaddress` and a
+  payment prepared in the graphical wallet keep their change address even if
+  they are never sent, as a classical wallet does: after many prepared but
+  unsent payments, a restored backup may need `keypoolrefill` with a larger
+  number and a rescan to see later change. MWEB change (in the exit window) is
+  not post-quantum and is handled as before.
 - **`pq_rescan_needed`.** `getwalletinfo` shows `pq_rescan_needed: true` (with
   `pq_rescan_from`, which is PQHeight, and `pq_rescan_noticed_at`, the block
   where the locked wallet noticed it) when P2MR coins may be missing until a

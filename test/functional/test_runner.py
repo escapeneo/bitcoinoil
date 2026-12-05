@@ -140,6 +140,7 @@ BASE_SCRIPTS = [
     'feature_pq_mweb_exit.py --descriptors',
     'feature_pq_backup.py --descriptors',
     'feature_pq_mining.py --descriptors',
+    'feature_pq_change.py --descriptors',
     'feature_pq_rules_marker.py',
     'feature_block.py',
     # vv Tests less than 2m vv

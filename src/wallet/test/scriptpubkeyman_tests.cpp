@@ -142,5 +142,51 @@ BOOST_AUTO_TEST_CASE(PQEncryptRefusesDamagedSecret)
     BOOST_CHECK(error.empty());
 }
 
+// A change address reserved for a transaction is recorded as used only when it is kept; a returned one is
+// handed out again. Otherwise every transaction built (fee quotes, sends without change, the alternative built
+// for avoid-partial-spends) would use up a change index.
+BOOST_AUTO_TEST_CASE(PQChangeReservation)
+{
+    CWallet wallet(m_node.chain.get(), "", CreateMockWalletDatabase());
+    wallet.m_pq_lookahead = 3;
+    LOCK(wallet.cs_wallet);
+    auto created = wallet.GetOrCreatePQScriptPubKeyMan();
+    BOOST_REQUIRE(created);
+    PQScriptPubKeyMan* pq = *created;
+    const auto next_change = [&] {
+        CKeyingMaterial secret;
+        slhdsa::PublicKey check;
+        uint32_t next_receive, next_change;
+        BOOST_REQUIRE(pq->ExportSecret(secret, check, next_receive, next_change));
+        BOOST_CHECK_EQUAL(next_receive, 0U); // the receive account is not touched
+        return next_change;
+    };
+    BOOST_CHECK_EQUAL(next_change(), 0U);
+
+    int64_t ia, ib, ic, id;
+    CKeyPool keypool;
+    const auto a = pq->GetReservedDestination(OutputType::BECH32, true, ia, keypool);
+    const auto b = pq->GetReservedDestination(OutputType::BECH32, true, ib, keypool);
+    BOOST_REQUIRE(a && b);
+    BOOST_CHECK(!(*a == *b)); // two transactions being built at once get different addresses
+    BOOST_CHECK_EQUAL(next_change(), 0U);
+
+    // Returned: nothing is recorded, and the address is handed out again.
+    pq->ReturnDestination(ia, KeyPurpose::INTERNAL, *a);
+    BOOST_CHECK_EQUAL(next_change(), 0U);
+    const auto c = pq->GetReservedDestination(OutputType::BECH32, true, ic, keypool);
+    BOOST_REQUIRE(c);
+    BOOST_CHECK(*c == *a);
+
+    // Kept: recorded as used (with every index below it), never handed out again.
+    pq->KeepDestination(ib, OutputType::BECH32);
+    BOOST_CHECK_EQUAL(next_change(), 2U);
+    pq->ReturnDestination(ic, KeyPurpose::INTERNAL, *c); // below the next index now: nothing changes
+    BOOST_CHECK_EQUAL(next_change(), 2U);
+    const auto d = pq->GetReservedDestination(OutputType::BECH32, true, id, keypool);
+    BOOST_REQUIRE(d);
+    BOOST_CHECK(!(*d == *a) && !(*d == *b));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace wallet

@@ -234,6 +234,8 @@ bool PQScriptPubKeyMan::SetupFromSecret(const CKeyingMaterial& secret, uint32_t 
     if (replace) {
         m_keys.clear();
         m_scripts.clear();
+        m_reserved[ACCOUNT_RECEIVE].clear();
+        m_reserved[ACCOUNT_CHANGE].clear();
         CKeyingMaterial().swap(m_secret);
         m_crypted_secret.clear();
         m_rescan_needed = false;
@@ -547,7 +549,7 @@ bool PQScriptPubKeyMan::TopUpBlockedByLock() const
     return m_topup_blocked_by_lock;
 }
 
-util::Result<CTxDestination> PQScriptPubKeyMan::NextDestination(uint32_t account, uint32_t* index_out)
+util::Result<CTxDestination> PQScriptPubKeyMan::NextDestination(uint32_t account, uint32_t* index_out, bool reserve)
 {
     if (!IsSetUp()) return util::Error{_("Error: post-quantum keys are not set up in this wallet.")};
     // Never hand out an address before the secret is known to match the stored keys, whenever the secret
@@ -576,27 +578,47 @@ util::Result<CTxDestination> PQScriptPubKeyMan::NextDestination(uint32_t account
             }
         }
     }
-    auto it = m_keys.find({account, m_next[account]});
+    // The next index that is neither used nor reserved by a transaction being built.
+    uint32_t index = m_next[account];
+    while (m_reserved[account].count(index)) ++index;
+    if (index >= MAX_ISSUED) return util::Error{_("Error: post-quantum address indexes are exhausted.")};
+    auto it = m_keys.find({account, index});
     if (it == m_keys.end()) {
         TopUp();
-        it = m_keys.find({account, m_next[account]});
+        it = m_keys.find({account, index});
         if (it == m_keys.end()) {
             return util::Error{_("Error: no post-quantum addresses left. Unlock the wallet so that new keys can be derived.")};
         }
     }
-    const uint32_t index = m_next[account];
-    if (index >= MAX_ISSUED) return util::Error{_("Error: post-quantum address indexes are exhausted.")};
     const CScript script = p2mr::BuildSingleKeyOutput(it->second).script_pubkey;
     CTxDestination dest;
     if (!ExtractDestination(script, dest)) return util::Error{Untranslated("Error: cannot encode the post-quantum address")};
-    // Persist the new index before the address leaves this function: after a crash it must not be issued twice.
-    if (!WalletBatch(m_storage.GetDatabase()).WritePQNextIndex(account, index + 1)) {
+    if (reserve) {
+        // Held in memory until KeepDestination (called before the transaction is committed) or
+        // ReturnDestination. An address that was only reserved holds no coins after a crash.
+        m_reserved[account].insert(index);
+    } else if (!MarkIndexUsed(account, index)) {
+        // Persist the new index before the address leaves this function: after a crash it must not be issued twice.
         return util::Error{_("Error: could not write to the wallet database")};
     }
-    m_next[account] = index + 1;
-    TopUp(); // best effort; fails silently while the wallet is locked
     if (index_out) *index_out = index;
     return dest;
+}
+
+bool PQScriptPubKeyMan::MarkIndexUsed(uint32_t account, uint32_t index)
+{
+    AssertLockHeld(cs_pq);
+    if (index < m_next[account]) {
+        m_reserved[account].erase(index);
+        return true;
+    }
+    // On a failed write the index stays reserved, so that this session does not hand it out again.
+    if (!WalletBatch(m_storage.GetDatabase()).WritePQNextIndex(account, index + 1)) return false;
+    m_next[account] = index + 1;
+    // Reservations below the new next index are covered by it (such an address is never handed out again).
+    m_reserved[account].erase(m_reserved[account].begin(), m_reserved[account].lower_bound(m_next[account]));
+    TopUp(); // best effort; fails silently while the wallet is locked
+    return true;
 }
 
 util::Result<CTxDestination> PQScriptPubKeyMan::GetNewDestination(const OutputType)
@@ -609,12 +631,31 @@ util::Result<CTxDestination> PQScriptPubKeyMan::GetReservedDestination(const Out
 {
     LOCK(cs_pq);
     uint32_t used{0};
-    auto dest = NextDestination(internal ? ACCOUNT_CHANGE : ACCOUNT_RECEIVE, &used);
+    const uint32_t account = internal ? ACCOUNT_CHANGE : ACCOUNT_RECEIVE;
+    auto dest = NextDestination(account, &used, /*reserve=*/true);
     if (dest) {
-        index = used;
+        // The account goes into the upper half of the index handed back to Keep/ReturnDestination.
+        index = (int64_t{account} << 32) | used;
         keypool.fInternal = internal;
     }
     return dest;
+}
+
+void PQScriptPubKeyMan::KeepDestination(int64_t index, const OutputType&)
+{
+    LOCK(cs_pq);
+    const uint32_t account = uint32_t(index >> 32) == ACCOUNT_CHANGE ? ACCOUNT_CHANGE : ACCOUNT_RECEIVE;
+    const uint32_t i = uint32_t(index & 0xffffffff);
+    if (!MarkIndexUsed(account, i)) {
+        LogPrintf("ERROR: could not record post-quantum %s index %u as used.\n", account == ACCOUNT_CHANGE ? "change" : "receive", i);
+    }
+}
+
+void PQScriptPubKeyMan::ReturnDestination(int64_t index, const KeyPurpose, const CTxDestination&)
+{
+    LOCK(cs_pq);
+    const uint32_t account = uint32_t(index >> 32) == ACCOUNT_CHANGE ? ACCOUNT_CHANGE : ACCOUNT_RECEIVE;
+    m_reserved[account].erase(uint32_t(index & 0xffffffff));
 }
 
 isminetype PQScriptPubKeyMan::IsMine(const GenericAddress& script) const
@@ -645,6 +686,7 @@ std::vector<WalletDestination> PQScriptPubKeyMan::MarkUnusedAddresses(const Gene
             LogPrintf("ERROR: could not record that post-quantum address %u/%u was used.\n", account, index);
         }
         m_next[account] = index + 1;
+        m_reserved[account].erase(m_reserved[account].begin(), m_reserved[account].lower_bound(m_next[account]));
         if (!TopUp() && m_topup_blocked_by_lock) {
             // Locked: the keys cannot follow the addresses found in use. Coins on addresses beyond the stored keys
             // are not seen until the wallet is unlocked and rescanned.
