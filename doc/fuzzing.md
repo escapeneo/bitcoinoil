@@ -80,6 +80,23 @@ fuzzer's own arguments:
 $ FUZZ=address_deserialize_v2 src/test/fuzz/fuzz -runs=1 fuzz_seed_corpus/address_deserialize_v2 --checkaddrman=5 --printtoconsole=1
 ```
 
+## Post-quantum (P2MR) target
+
+[`p2mr`](../src/test/fuzz/p2mr.cpp) fuzzes BTCOIL-PQ-001 spends (witness v2, SLH-DSA leaf 0xc2). It checks
+that a correctly signed input stops verifying after any single change to its witness, the transaction or the
+outputs it spends, and that arbitrary programs, witnesses and SLH-DSA inputs never crash and never verify
+by accident. Half of the inputs commit the program to the fuzzed leaf, so the leaf code (post-quantum leaf,
+script leaf, unknown leaf version, tree of depth 0) runs instead of stopping at the program mismatch. Every
+input is also checked with `SCRIPT_VERIFY_NO_EC`, which may only make a spend invalid, never valid.
+
+```sh
+$ FUZZ=p2mr src/test/fuzz/fuzz
+```
+
+The SLH-DSA code is plain C (`src/crypto/slhdsa/*.c`). `--with-sanitizers` passes the sanitizer flags to the
+C++ files only, so for coverage of those files and to sanitize them, configure with
+`CFLAGS="-fsanitize=address,undefined,fuzzer-no-link"` as well.
+
 ## Fuzzing corpora
 
 The project's collection of seed corpora is found in the [`bitcoinoil-core/qa-assets`](https://github.com/bitcoinoil-core/qa-assets) repo.
