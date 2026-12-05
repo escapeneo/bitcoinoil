@@ -2060,6 +2060,12 @@ void CWallet::blockConnected(const interfaces::BlockInfo& block)
 
     NotePQBlockProcessed(block.height);
     AbandonTransactionsInvalidAfterPQStage();
+
+    if (!m_auxblock_payout.empty() && !block.data->vtx.empty()) {
+        for (const CTxOut& out : block.data->vtx[0]->vout) {
+            if (out.scriptPubKey == m_auxblock_payout) m_auxblock_payout_paid = true;
+        }
+    }
 }
 
 void CWallet::AbandonTransactionsInvalidAfterPQStage(bool at_load)

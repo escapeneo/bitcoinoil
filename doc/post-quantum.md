@@ -227,6 +227,9 @@ are removed.
   `getauxblock` fails with instructions until the wallet has post-quantum keys.
   A found block is always submitted, whatever address it pays. No wallet lock
   is held while a block is built or submitted.
+  `getauxblock` keeps its payout address until the coinbase of a connected
+  block pays it, also when its template is submitted with `submitauxblock`;
+  an unrelated block does not use up the address.
 - Block weight limits are unchanged. One post-quantum input takes about 8,150
   weight units, so a block holds at most about 490. Verified signatures are
   cached between the mempool and the block.

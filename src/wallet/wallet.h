@@ -913,6 +913,11 @@ public:
     //! locked wallet could not pay new P2MR addresses.
     bool IsPQPreparing() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     static constexpr int PQ_PREPARE_BLOCKS{2016};
+    //! getauxblock: the payout script it keeps for this wallet, and whether the coinbase of a connected block paid
+    //! it (however the block was submitted: getauxblock, submitauxblock, or found elsewhere). A paid script is
+    //! replaced by a new address at the next getauxblock.
+    CScript m_auxblock_payout GUARDED_BY(cs_wallet);
+    bool m_auxblock_payout_paid GUARDED_BY(cs_wallet){false};
     //! True if the next block is at or after PQPhaseAHeight: every new output must be P2MR.
     bool IsPQPhaseA() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! True if the next block is at or after PQECOffHeight: only P2MR outputs can still be spent.

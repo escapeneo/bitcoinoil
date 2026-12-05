@@ -150,6 +150,25 @@ class PQMiningTest(BitcoinOilTestFramework):
         assert_equal(self.mine_getauxblock(pool), "witness_v2_p2mr")
         assert_equal(self.mine_getauxblock(pool), "witness_v2_p2mr")
 
+        self.log.info("A payout address counts as paid only when a block pays it, also when submitted with submitauxblock")
+        def solve(work):
+            return solve_aux(work["hash"], int.from_bytes(bytes.fromhex(work["_target"]), "little"))
+        def payout_address():
+            return node.getblock(node.getbestblockhash(), 2)["tx"][0]["vout"][0]["scriptPubKey"]["address"]
+        pool.getauxblock()
+        keys_left = pool.getwalletinfo()["pq_keypoolsize"]
+        other = node.createauxblock(self.p2mr)
+        assert_equal(pool.getauxblock(other["hash"], solve(other)), True)  # an unrelated block
+        work = pool.getauxblock()  # a template on the new tip, paying the same (unpaid) address
+        assert_equal(pool.getwalletinfo()["pq_keypoolsize"], keys_left)
+        assert_equal(node.submitauxblock(work["hash"], solve(work)), True)
+        paid = payout_address()
+        assert pool.getaddressinfo(paid)["ismine"]
+        assert_equal(self.mine_getauxblock(pool), "witness_v2_p2mr")
+        assert payout_address() != paid  # the next block pays a new address
+        assert pool.getaddressinfo(payout_address())["ismine"]
+        assert_equal(pool.getwalletinfo()["pq_keypoolsize"], keys_left - 1)
+
         self.log.info("After a reorg below PQHeight the payout is classical again")
         node.invalidateblock(node.getblockhash(PQ_HEIGHT - 1))  # the next block is below PQHeight again
         assert_equal(self.mine_getauxblock(pool), "witness_v0_keyhash")

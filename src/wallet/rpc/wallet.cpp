@@ -939,9 +939,16 @@ struct AuxblockDestination {
 };
 static GlobalMutex g_getauxblock_mutex;
 static std::map<const CWallet*, AuxblockDestination> g_getauxblock_destinations GUARDED_BY(g_getauxblock_mutex);
-/** The wallet that requested each job, so that an accepted proof renews the
- *  destination of the wallet it paid, whichever wallet submitted it.  */
-static std::map<uint256, std::weak_ptr<CWallet>> g_getauxblock_jobs GUARDED_BY(g_getauxblock_mutex);
+/** The wallet that requested each job and the payout script of its block, so that an accepted proof renews
+ *  the destination of the wallet it paid, whichever wallet submitted it, and only if the block paid the
+ *  destination that wallet still keeps (an older template submitted after a new address was handed out must
+ *  not use up that address). A block submitted with submitauxblock is seen through the wallet's
+ *  notifications (CWallet::m_auxblock_payout_paid).  */
+struct AuxblockJob {
+    std::weak_ptr<CWallet> wallet;
+    CScript payout;
+};
+static std::map<uint256, AuxblockJob> g_getauxblock_jobs GUARDED_BY(g_getauxblock_mutex);
 /** Bound on remembered jobs; old ones only matter for address renewal.  */
 static constexpr size_t MAX_GETAUXBLOCK_JOBS{10000};
 /** BTCOIL-PQ-001: from CWallet::PQ_PREPARE_BLOCKS before PQHeight, getauxblock warns if the wallet could not
@@ -1040,8 +1047,13 @@ static RPCHelpMan getauxblock()
                     }
                     return (pwallet->IsMine(dest) & ISMINE_SPENDABLE) != 0;
                 };
+                // A payout the coinbase of a connected block already paid (for example a template submitted with
+                // submitauxblock) is not used again: a new address for the next block.
+                const auto paid = [&](const CTxDestination& dest) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet) {
+                    return pwallet->m_auxblock_payout_paid && pwallet->m_auxblock_payout == GetScriptForDestination(dest);
+                };
                 if (it != g_getauxblock_destinations.end()
-                    && (it->second.wallet.lock() != pwallet || !still_ours(it->second.dest))) {
+                    && (it->second.wallet.lock() != pwallet || !still_ours(it->second.dest) || paid(it->second.dest))) {
                     g_getauxblock_destinations.erase(it);
                     it = g_getauxblock_destinations.end();
                 }
@@ -1089,6 +1101,10 @@ static RPCHelpMan getauxblock()
                     it = g_getauxblock_destinations.emplace(pwallet.get(), AuxblockDestination{pwallet, *dest}).first;
                 }
                 script_pub_key = GetScriptForDestination(it->second.dest);
+                if (pwallet->m_auxblock_payout != script_pub_key) {
+                    pwallet->m_auxblock_payout = script_pub_key;
+                    pwallet->m_auxblock_payout_paid = false;
+                }
             }
             UniValue job;
             try {
@@ -1122,7 +1138,7 @@ static RPCHelpMan getauxblock()
                 }
             }
             if (g_getauxblock_jobs.size() >= MAX_GETAUXBLOCK_JOBS) g_getauxblock_jobs.clear();
-            g_getauxblock_jobs[uint256S(job["hash"].get_str())] = pwallet;
+            g_getauxblock_jobs[uint256S(job["hash"].get_str())] = AuxblockJob{pwallet, script_pub_key};
             return job;
         }
     }
@@ -1132,7 +1148,12 @@ static RPCHelpMan getauxblock()
     if (accepted) {
         const auto job = g_getauxblock_jobs.find(uint256S(hash));
         if (job != g_getauxblock_jobs.end()) {
-            if (const auto creator = job->second.lock()) g_getauxblock_destinations.erase(creator.get());
+            if (const auto creator = job->second.wallet.lock()) {
+                const auto dest = g_getauxblock_destinations.find(creator.get());
+                if (dest != g_getauxblock_destinations.end() && GetScriptForDestination(dest->second.dest) == job->second.payout) {
+                    g_getauxblock_destinations.erase(dest);
+                }
+            }
             g_getauxblock_jobs.erase(job);
         }
     }
