@@ -10,7 +10,9 @@
 #include <util/strencodings.h>
 #include <wallet/pqscriptpubkeyman.h>
 #include <wallet/scriptpubkeyman.h>
+#include <wallet/test/util.h>
 #include <wallet/wallet.h>
+#include <wallet/walletdb.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -108,6 +110,36 @@ BOOST_AUTO_TEST_CASE(PQSecretIndependentOfMaster)
     BOOST_CHECK((*pq)->LoadOrigin(static_cast<uint8_t>(PQSecretOrigin::DESCRIPTOR_MASTER), master.key.GetPubKey().GetID()));
     BOOST_CHECK(wallet.PQSecretFromMaster());
     BOOST_CHECK(!(*pq)->LoadOrigin(3, CKeyID{}));
+}
+
+// A damaged unencrypted wallet whose post-quantum secret does not match its check key is not encrypted: the
+// encrypted secret would refuse every unlock, and a failure half-way through encrypting stops the node. A file
+// with post-quantum records but without the flag (salvage drops the flags) gets the flag back at load.
+BOOST_AUTO_TEST_CASE(PQEncryptRefusesDamagedSecret)
+{
+    CWallet wallet(m_node.chain.get(), "", CreateMockWalletDatabase());
+    wallet.m_pq_lookahead = 1;
+    {
+        LOCK(wallet.cs_wallet);
+        BOOST_REQUIRE(wallet.GetOrCreatePQScriptPubKeyMan());
+        BOOST_REQUIRE(WalletBatch(wallet.GetDatabase()).WritePQSecret(CKeyingMaterial(32, 0x42)));
+        wallet.UnsetWalletFlag(WALLET_FLAG_PQ_KEYS); // also on disk
+    }
+    DatabaseOptions options;
+    CWallet damaged(m_node.chain.get(), "", DuplicateMockDatabase(wallet.GetDatabase(), options));
+    damaged.m_pq_lookahead = 1;
+    BOOST_REQUIRE(damaged.LoadWallet() == DBErrors::LOAD_OK);
+    BOOST_CHECK(damaged.IsWalletFlagSet(WALLET_FLAG_PQ_KEYS));
+    std::string error;
+    BOOST_CHECK(!damaged.CheckPQCanEncrypt(error));
+    BOOST_CHECK(error.find("does not match its check key") != std::string::npos);
+    BOOST_CHECK(!damaged.EncryptWallet(SecureString{"pass"}));
+    BOOST_CHECK(!damaged.IsCrypted());
+
+    // The intact wallet can be encrypted.
+    error.clear();
+    BOOST_CHECK(wallet.CheckPQCanEncrypt(error));
+    BOOST_CHECK(error.empty());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

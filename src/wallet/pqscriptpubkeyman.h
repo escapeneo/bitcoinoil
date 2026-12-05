@@ -99,6 +99,10 @@ public:
     bool IsHandedOut(const CScript& script) const;
     bool CheckDecryptionKey(const CKeyingMaterial& master_key, bool accept_no_keys = false) override;
     bool Encrypt(const CKeyingMaterial& master_key, WalletBatch* batch) override;
+    /** Whether Encrypt can succeed and leave a wallet that unlocks: no encrypted secret in an unencrypted wallet
+     *  (Encrypt would fail half-way, which stops the node), and the secret matches its check key (an encrypted
+     *  secret that does not would refuse every unlock). Also repairs stored unissued public keys, as TopUp does. */
+    bool CheckCanEncrypt(std::string& error);
     //! Derive keys up to `size` (or the lookahead if 0) past the next index of each account. Needs the
     //! secret: fails while the wallet is locked.
     bool TopUp(unsigned int size = 0) override;

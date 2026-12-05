@@ -905,10 +905,23 @@ void CWallet::AddMWEBOrigins(const CWalletTx& wtx)
     }
 }
 
+bool CWallet::CheckPQCanEncrypt(std::string& error)
+{
+    PQScriptPubKeyMan* pq = WITH_LOCK(cs_wallet, return GetPQScriptPubKeyMan());
+    return !pq || pq->CheckCanEncrypt(error);
+}
+
 bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
 {
     if (IsCrypted())
         return false;
+    // BTCOIL-PQ-001: checked before anything is written. A failure in the middle of encrypting stops the node,
+    // and a secret that does not match its check key would leave a wallet that never unlocks.
+    std::string pq_error;
+    if (!CheckPQCanEncrypt(pq_error)) {
+        WalletLogPrintf("Error: the wallet was not encrypted: %s\n", pq_error);
+        return false;
+    }
 
     CKeyingMaterial _vMasterKey;
 
@@ -3258,6 +3271,14 @@ DBErrors CWallet::LoadWallet()
     if (m_spk_managers.empty()) {
         assert(m_external_spk_managers.empty());
         assert(m_internal_spk_managers.empty());
+    }
+
+    // BTCOIL-PQ-001: a wallet with post-quantum records carries the flag that makes software without them refuse
+    // it. A salvaged file keeps the records but not the flags: set it again.
+    if (nLoadWalletRet == DBErrors::LOAD_OK) {
+        if (const PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan(); pq && pq->HasAnyState() && !IsWalletFlagSet(WALLET_FLAG_PQ_KEYS)) {
+            SetWalletFlag(WALLET_FLAG_PQ_KEYS);
+        }
     }
 
     return nLoadWalletRet;

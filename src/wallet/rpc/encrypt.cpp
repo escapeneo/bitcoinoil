@@ -264,6 +264,10 @@ RPCHelpMan encryptwallet()
         throw JSONRPCError(RPC_INVALID_PARAMETER, "passphrase cannot be empty");
     }
 
+    std::string pq_error;
+    if (!pwallet->CheckPQCanEncrypt(pq_error)) {
+        throw JSONRPCError(RPC_WALLET_ENCRYPTION_FAILED, "Error: Failed to encrypt the wallet: " + pq_error + ". It was left unencrypted; restore it from a backup or move its coins to a new wallet.");
+    }
     if (!pwallet->EncryptWallet(strWalletPass)) {
         throw JSONRPCError(RPC_WALLET_ENCRYPTION_FAILED, "Error: Failed to encrypt the wallet.");
     }

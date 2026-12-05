@@ -763,6 +763,22 @@ bool PQScriptPubKeyMan::CheckDecryptionKey(const CKeyingMaterial& master_key, bo
     return true;
 }
 
+bool PQScriptPubKeyMan::CheckCanEncrypt(std::string& error)
+{
+    LOCK(cs_pq);
+    if (!m_crypted_secret.empty()) {
+        error = "the wallet file holds an encrypted post-quantum secret, but the wallet is not encrypted";
+        return false;
+    }
+    if (m_secret.empty()) return true; // not set up yet: nothing to encrypt
+    WalletBatch batch(m_storage.GetDatabase());
+    if (!VerifyUnissuedKeys(m_secret, batch)) {
+        error = "the post-quantum secret does not match its check key: the wallet file may be damaged";
+        return false;
+    }
+    return true;
+}
+
 bool PQScriptPubKeyMan::Encrypt(const CKeyingMaterial& master_key, WalletBatch* batch)
 {
     LOCK(cs_pq);
