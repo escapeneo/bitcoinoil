@@ -234,7 +234,8 @@ void OverviewPage::showPQExplanation(bool frozen)
     if (frozen) {
         // Say what is known and nothing more: there is no promise that these coins can ever be spent again.
         title = tr("Frozen coins");
-        text = tr("<p><b>Frozen: %1</b></p>"
+        text = tr("<p>Wallet: %1</p>").arg(walletModel->getDisplayName().toHtmlEscaped()) +
+               tr("<p><b>Frozen: %1</b></p>"
                   "<p>These coins are held in classical (pre-quantum) addresses. The window to move them to post-quantum addresses closed at block %2, and since then the network no longer accepts classical signatures.</p>"
                   "<p>This protects them: a quantum computer could forge a classical signature and steal the coins, and the network cannot tell the owner from a thief.</p>"
                   "<p>Your coins have not been destroyed or moved. They remain at your addresses and this wallet still holds their keys, but under the current network rules they cannot be spent. <b>Keep your wallet file and its backups safe.</b></p>")
