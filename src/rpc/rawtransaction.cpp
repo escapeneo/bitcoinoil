@@ -1874,13 +1874,16 @@ static RPCHelpMan finalizepsbt()
     bool complete = finalize_result.has_value();
 
     UniValue result(UniValue::VOBJ);
-    // BTCOIL-PQ-001: from the switch-off height a classical input makes the transaction invalid, signed or not.
-    if (complete && PSBTSpendsClassicalOutput(psbtx)) {
+    // BTCOIL-PQ-001: from the switch-off height a classical input, or a P2MR input spent through a script leaf,
+    // makes the transaction invalid, signed or not; an input without UTXO information cannot be checked.
+    if (complete) {
         const ChainstateManager& chainman = EnsureAnyChainman(request.context);
         const int next_height{WITH_LOCK(cs_main, return chainman.ActiveChain().Height()) + 1};
         if (chainman.GetConsensus().IsPQECOff(next_height)) {
-            complete = false;
-            result.pushKV("error", "The transaction spends a classical (non-P2MR) output: classical outputs are frozen from the post-quantum switch-off");
+            if (const auto problem{PSBTInvalidAfterECOff(psbtx)}) {
+                complete = false;
+                result.pushKV("error", problem->message);
+            }
         }
     }
     CDataStream ssTx(SER_NETWORK, PROTOCOL_VERSION);
@@ -2222,13 +2225,20 @@ static RPCHelpMan analyzepsbt()
     }
 
     PSBTAnalysis psbta = AnalyzePSBT(psbtx);
-    // BTCOIL-PQ-001: as in finalizepsbt, a PSBT that spends a classical output can never become a valid transaction
-    // from the switch-off height, signed or not: never report it as ready to finalize or extract.
-    if (psbta.error.empty() && PSBTSpendsClassicalOutput(psbtx)) {
+    // BTCOIL-PQ-001: as in finalizepsbt, from the switch-off height a PSBT that spends a classical output, or P2MR
+    // through a script leaf, can never become a valid transaction: never report it as ready to finalize or extract.
+    // An input without UTXO information needs an updater first.
+    if (psbta.error.empty()) {
         const ChainstateManager& chainman = EnsureAnyChainman(request.context);
         const int next_height{WITH_LOCK(cs_main, return chainman.ActiveChain().Height()) + 1};
         if (chainman.GetConsensus().IsPQECOff(next_height)) {
-            psbta.SetInvalid("The transaction spends a classical (non-P2MR) output: classical outputs are frozen from the post-quantum switch-off");
+            if (const auto problem{PSBTInvalidAfterECOff(psbtx)}) {
+                if (problem->kind == PSBTECOffProblem::INVALID) {
+                    psbta.SetInvalid(problem->message);
+                } else if (psbta.next > PSBTRole::UPDATER) {
+                    psbta.next = PSBTRole::UPDATER;
+                }
+            }
         }
     }
 

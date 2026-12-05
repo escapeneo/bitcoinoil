@@ -17,7 +17,8 @@ import shutil
 import sqlite3
 import struct
 
-from test_framework.messages import COIN, COutPoint, CTransaction, CTxIn, CTxInWitness, CTxOut
+from test_framework.messages import COIN, COutPoint, CTransaction, CTxIn, CTxInWitness, CTxOut, ser_string_vector
+from test_framework.psbt import PSBT, PSBT_IN_FINAL_SCRIPTWITNESS, PSBT_IN_NON_WITNESS_UTXO, PSBT_IN_WITNESS_UTXO
 from test_framework.segwit_addr import encode_segwit_address
 from test_framework.test_framework import BitcoinOilTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
@@ -167,6 +168,7 @@ class PQEdgeTest(BitcoinOilTestFramework):
         root = tagged_hash("TapBranch", b"".join(sorted([leaf, sibling])))
         tapleaf_spk = bytes.fromhex("5220") + root
         tapleaf_fund = node.sendtoaddress(encode_segwit_address("rbtco", 2, root), 1)
+        tapleaf_fund2 = node.sendtoaddress(encode_segwit_address("rbtco", 2, root), 1)  # for the PSBT check below
         self.mine(node, EC_OFF - 2 - node.getblockcount(), mining)  # 310
         fund_vout = [o["n"] for o in node.getrawtransaction(tapleaf_fund, True)["vout"] if o["scriptPubKey"]["hex"] == tapleaf_spk.hex()][0]
         tx = CTransaction()
@@ -242,6 +244,32 @@ class PQEdgeTest(BitcoinOilTestFramework):
         finalized = node.finalizepsbt(processed["psbt"])
         assert_equal(finalized["complete"], True)
         assert "error" not in finalized
+        self.log.info("...nor one whose input has no UTXO information")
+        stripped = PSBT.from_base64(processed["psbt"])
+        for m in stripped.i:
+            m.map.pop(PSBT_IN_WITNESS_UTXO, None)
+            m.map.pop(PSBT_IN_NON_WITNESS_UTXO, None)
+        stripped = stripped.to_base64()
+        node.createwallet(wallet_name="psbt_other", blank=True)
+        other = node.get_wallet_rpc("psbt_other")  # does not know the coin, so cannot add its UTXO
+        processed_stripped = other.walletprocesspsbt(stripped)
+        assert_equal(processed_stripped["complete"], False)
+        assert_equal(node.finalizepsbt(stripped)["complete"], False)
+        assert node.analyzepsbt(stripped)["next"] in ("creator", "updater")
+        self.log.info("...nor one that spends P2MR through a script leaf (finalized before the switch-off)")
+        fund_vout2 = [o["n"] for o in node.getrawtransaction(tapleaf_fund2, True)["vout"] if o["scriptPubKey"]["hex"] == tapleaf_spk.hex()][0]
+        leaf_psbt = PSBT.from_base64(node.createpsbt([{"txid": tapleaf_fund2, "vout": fund_vout2}], [{pq: Decimal("0.999")}]))
+        leaf_psbt.i[0].map[PSBT_IN_WITNESS_UTXO] = CTxOut(COIN, tapleaf_spk).serialize()
+        leaf_psbt.i[0].map[PSBT_IN_FINAL_SCRIPTWITNESS] = ser_string_vector([leaf_script, bytes([0xc1]) + sibling])
+        leaf_b64 = leaf_psbt.to_base64()
+        assert_equal(other.walletprocesspsbt(leaf_b64)["complete"], False)
+        leaf_final = node.finalizepsbt(leaf_b64)
+        assert_equal(leaf_final["complete"], False)
+        assert "script leaf" in leaf_final["error"]
+        analysis = node.analyzepsbt(leaf_b64)
+        assert_equal(analysis["next"], "creator")
+        assert "script leaf" in analysis["error"]
+        node.unloadwallet("psbt_other")
         node.sendrawtransaction(finalized["hex"])
         self.mine(node, 1, mining)
 
