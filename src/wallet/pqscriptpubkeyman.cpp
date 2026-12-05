@@ -214,22 +214,18 @@ bool PQScriptPubKeyMan::SetupFromSecret(const CKeyingMaterial& secret, uint32_t 
         ok = ok && batch.WritePQKey(id.first, id.second, std::vector<unsigned char>(pk.begin(), pk.end()));
     }
     ok = ok && batch.WritePQNextIndex(ACCOUNT_RECEIVE, next[ACCOUNT_RECEIVE]) && batch.WritePQNextIndex(ACCOUNT_CHANGE, next[ACCOUNT_CHANGE]);
-    {
-        // Commitment to exactly these keys and this encrypted secret (see ComputeKeysHash), so that a locked wallet
-        // can hand them out.
-        const std::map<KeyId, slhdsa::PublicKey> ordered(keys.begin(), keys.end());
-        const uint256 keys_hash{KeysCommitment(check, ordered, crypted, /*v2=*/true)};
-        ok = ok && batch.WritePQKeysHash(keys_hash);
-        if (ok) {
-            m_loaded_keys_hash = keys_hash;
-            m_have_keys_hash = true;
-        }
-    }
+    // Commitment to exactly these keys and this encrypted secret (see ComputeKeysHash), so that a locked wallet
+    // can hand them out. Kept in memory only once it is on disk.
+    const std::map<KeyId, slhdsa::PublicKey> ordered(keys.begin(), keys.end());
+    const uint256 keys_hash{KeysCommitment(check, ordered, crypted, /*v2=*/true)};
+    ok = ok && batch.WritePQKeysHash(keys_hash);
     if (!ok) {
         batch.TxnAbort();
         return false;
     }
     if (!batch.TxnCommit()) return false;
+    m_loaded_keys_hash = keys_hash;
+    m_have_keys_hash = true;
 
     if (replace) {
         m_keys.clear();
