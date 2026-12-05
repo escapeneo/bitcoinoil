@@ -170,7 +170,7 @@ TxBuilder::Ptr TxBuilder::New(const CWallet& wallet, const CCoinControl& coin_co
 util::Result<CreatedTransactionResult> TxBuilder::Build(const std::optional<int32_t>& nVersion, const std::optional<uint32_t>& nLockTime, bool sign)
 {
 
-    m_tx.nVersion = nVersion.value_or(CTransaction::CURRENT_VERSION);
+    m_tx.nVersion = nVersion.value_or(int32_t{CTransaction::CURRENT_VERSION});
     m_tx.nLockTime = nLockTime.value_or(0);
 
     m_selection_params.m_avoid_partial_spends = m_coin_control.m_avoid_partial_spends;
