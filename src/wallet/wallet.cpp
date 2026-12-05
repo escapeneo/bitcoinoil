@@ -3358,6 +3358,12 @@ util::Result<PQScriptPubKeyMan*> CWallet::GetOrCreatePQScriptPubKeyMan()
     }
     // Derived from the master key if the wallet has one that qualifies (see GetPQMasterKey); random otherwise.
     std::optional<PQMasterKey> master{GetPQMasterKey(/*material=*/true)};
+    if (!master && GetPQMasterKey(/*material=*/false)) {
+        // The wallet has a qualifying master key but its private part could not be read. A random secret would
+        // not be restored by a backup of that key, and on a restore the coins of the derived keys would not
+        // be found: fail instead.
+        return util::Error{_("Error: the post-quantum keys must be derived from the wallet's master key, but its private key could not be read. Nothing was created.")};
+    }
     // The flag goes to disk first: if anything below is interrupted, older software still refuses the wallet.
     SetWalletFlag(WALLET_FLAG_PQ_KEYS);
     pq = &LoadPQScriptPubKeyMan();
@@ -3380,6 +3386,15 @@ util::Result<PQScriptPubKeyMan*> CWallet::GetOrCreatePQScriptPubKeyMan()
 namespace {
 bool IsValidExtKey(const CExtKey& key) { return key.key.IsValid(); }
 bool IsValidExtKey(const CExtPubKey& key) { return key.pubkey.IsValid(); }
+//! Wipe the secret parts of an extended private key in place. The key bytes live in secure memory, which is
+//! cleansed when it is released; the chain code is a plain member. (memory_cleanse over the whole object
+//! would zero the pointers of the key's vector instead, and leak its buffer.)
+void WipeExtKey(CExtKey& key)
+{
+    memory_cleanse(key.chaincode.begin(), key.chaincode.size());
+    key.key = CKey{};
+}
+void WipeExtKey(CExtPubKey&) {}
 
 /** The root of a descriptor string that is an extended key of depth 0 followed by a hardened derivation step.
  *  The string is cut into base58 words; the first that decodes as an extended key (private or public, as
@@ -3396,15 +3411,26 @@ std::optional<ExtKey> DescriptorMasterKey(const std::string& desc, ExtKey (*deco
         if (end == std::string::npos) end = desc.size();
         pos = end;
         if (end - begin < 100) continue; // extended keys are 111 characters in base58
-        ExtKey key{decode(desc.substr(begin, end - begin))};
-        if (!IsValidExtKey(key)) continue;
-        if (key.nDepth != 0) return std::nullopt;
+        // The word is an xprv when the caller asks for private keys: wipe it before its heap buffer is freed.
+        std::string word{desc, begin, end - begin};
+        std::optional<ExtKey> key{decode(word)};
+        memory_cleanse(word.data(), word.size());
+        if (!IsValidExtKey(*key)) {
+            WipeExtKey(*key);
+            continue;
+        }
         // The first step below the root must be hardened: an exposed non-hardened child key, with the chain
         // code of its parent, leads back to the parent private key.
-        if (end >= desc.size() || desc[end] != '/') return std::nullopt;
-        const size_t step_end{desc.find_first_of("/),", end + 1)};
-        const std::string step{desc.substr(end + 1, step_end == std::string::npos ? std::string::npos : step_end - end - 1)};
-        if (step.size() < 2 || (step.back() != 'h' && step.back() != 'H' && step.back() != '\'')) return std::nullopt;
+        bool qualifies{key->nDepth == 0 && end < desc.size() && desc[end] == '/'};
+        if (qualifies) {
+            const size_t step_end{desc.find_first_of("/),", end + 1)};
+            const std::string step{desc.substr(end + 1, step_end == std::string::npos ? std::string::npos : step_end - end - 1)};
+            qualifies = step.size() >= 2 && (step.back() == 'h' || step.back() == 'H' || step.back() == '\'');
+        }
+        if (!qualifies) {
+            WipeExtKey(*key);
+            return std::nullopt;
+        }
         return key;
     }
     return std::nullopt;
@@ -3424,14 +3450,13 @@ std::optional<CWallet::PQMasterKey> CWallet::GetPQMasterKey(bool material) const
             if (material) {
                 std::string desc;
                 if (!desc_man->GetDescriptorString(desc, /*priv=*/true)) return std::nullopt;
-                const auto key{DescriptorMasterKey<CExtKey>(desc, [](const std::string& s) { return DecodeExtKey(s); })};
+                auto key{DescriptorMasterKey<CExtKey>(desc, [](const std::string& s) { return DecodeExtKey(s); })};
                 memory_cleanse(desc.data(), desc.size());
                 if (!key) return std::nullopt;
                 result.id = key->key.GetPubKey().GetID();
                 result.material.assign(key->chaincode.begin(), key->chaincode.end());
                 result.material.insert(result.material.end(), key->key.begin(), key->key.end());
-                CExtKey wipe{*key};
-                memory_cleanse(&wipe, sizeof(wipe));
+                WipeExtKey(*key); // in place: no copy of the master key is made
             } else {
                 std::string desc;
                 {
