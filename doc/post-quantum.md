@@ -163,7 +163,10 @@ are removed.
   the sixth argument `replace_unused` is true: use it only if no copy of the
   wallet ever handed out a post-quantum address. A used secret is never
   replaced. Counters go up to 2^30 + 100,000 (issuance limit plus the largest
-  `-pqkeypool`).
+  `-pqkeypool`), but one import derives at most 1,000,000 keys per account:
+  the counters may be at most that much above the wallet's current ones (0 in
+  a wallet without post-quantum keys). Every key is derived during the call,
+  so a mistyped counter is refused at once instead of stalling the node.
   Counters from an old export are a lower bound: if more addresses were handed
   out since, give larger numbers. Anyone who learns the secret can spend the
   wallet's P2MR coins: keep it offline, like a seed. Both commands are left out

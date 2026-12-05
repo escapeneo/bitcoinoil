@@ -171,7 +171,9 @@ RPCHelpMan importpqsecret()
         "(then only the next address indexes move forward). A different secret that was never used is replaced only while\n"
         "the next block is below the post-quantum activation height (and the node is not syncing); after that, only with\n"
         "replace_unused=true (no copy of this wallet may ever have handed out one of its addresses).\n"
-        "The rescan derives keys ahead as it finds used addresses." +
+        "The rescan derives keys ahead as it finds used addresses.\n"
+        "One import derives at most " + ToString(PQScriptPubKeyMan::MAX_IMPORT_NEW_KEYS) + " keys per account (the next indexes may be at most that much above\n"
+        "the wallet's current ones); each key takes tens of milliseconds to derive." +
         HELP_REQUIRING_PASSPHRASE,
         {
             {"secret", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The 32-byte post-quantum secret, in hex"},

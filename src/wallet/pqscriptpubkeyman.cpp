@@ -391,7 +391,14 @@ std::optional<bilingual_str> PQScriptPubKeyMan::ImportSecret(const CKeyingMateri
     LOCK(cs_pq);
     if (secret.size() != SECRET_SIZE) return _("The post-quantum secret must be 32 bytes (64 hex characters).");
     if (m_storage.HasEncryptionKeys() && m_storage.IsLocked()) return _("Error: Please enter the wallet passphrase with walletpassphrase first.");
+    // Bound the keys this import derives (see MAX_IMPORT_NEW_KEYS), counted from `from_receive`/`from_change`.
+    const auto too_many_keys = [&](uint32_t from_receive, uint32_t from_change) -> std::optional<bilingual_str> {
+        if (next_receive <= uint64_t{from_receive} + MAX_IMPORT_NEW_KEYS && next_change <= uint64_t{from_change} + MAX_IMPORT_NEW_KEYS) return std::nullopt;
+        return strprintf(_("Error: these address indexes would derive more than %u post-quantum keys in one import (each takes tens of milliseconds, with the wallet busy meanwhile). Check the numbers from exportpqsecret: the next indexes may be at most %u above the current ones (receive %u, change %u)."),
+                         MAX_IMPORT_NEW_KEYS, MAX_IMPORT_NEW_KEYS, from_receive, from_change);
+    };
     if (!HasAnyState()) {
+        if (const auto error = too_many_keys(0, 0)) return error;
         if (!SetupFromSecret(secret, next_receive, next_change)) return _("Error: could not store the post-quantum secret.");
         return std::nullopt;
     }
@@ -412,6 +419,7 @@ std::optional<bilingual_str> PQScriptPubKeyMan::ImportSecret(const CKeyingMateri
         if (m_next[ACCOUNT_RECEIVE] != 0 || m_next[ACCOUNT_CHANGE] != 0 || seen_on_chain) {
             return _("This wallet already holds a different post-quantum secret that has been used. Import it into a new wallet (createwallet), not into this one.");
         }
+        if (const auto error = too_many_keys(0, 0)) return error;
         if (!SetupFromSecret(secret, next_receive, next_change, /*replace=*/true)) {
             return _("Error: could not store the post-quantum secret.");
         }
@@ -420,6 +428,7 @@ std::optional<bilingual_str> PQScriptPubKeyMan::ImportSecret(const CKeyingMateri
     }
     // Same secret: move the next indexes forward if the export knew later ones, deriving the keys up to them.
     if (next_receive > MAX_NEXT_INDEX || next_change > MAX_NEXT_INDEX) return _("Error: post-quantum address index out of range.");
+    if (const auto error = too_many_keys(m_next[ACCOUNT_RECEIVE], m_next[ACCOUNT_CHANGE])) return error;
     const uint32_t next[2]{next_receive, next_change};
     WalletBatch batch(m_storage.GetDatabase());
     for (uint32_t account : {ACCOUNT_RECEIVE, ACCOUNT_CHANGE}) {

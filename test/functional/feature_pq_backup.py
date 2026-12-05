@@ -125,6 +125,10 @@ class PQBackupTest(BitcoinOilTestFramework):
         node.createwallet(wallet_name="post_limit", blank=True)
         assert_raises_rpc_error(-8, f"Invalid address index (0 to {MAX_NEXT_INDEX})", node.get_wallet_rpc("post_limit").importpqsecret, third["secret"], MAX_NEXT_INDEX + 1, 0, False)
         assert_raises_rpc_error(-8, "Invalid address index", node.get_wallet_rpc("post_limit").importpqsecret, third["secret"], 0, MAX_NEXT_INDEX + 1, False)
+        self.log.info("...and one import derives at most 1,000,000 keys per account: a mistyped counter fails at once")
+        MAX_IMPORT_NEW_KEYS = 1000000
+        for receive, change in ((MAX_IMPORT_NEW_KEYS + 1, 0), (0, MAX_IMPORT_NEW_KEYS + 1), (MAX_NEXT_INDEX, MAX_NEXT_INDEX)):
+            assert_raises_rpc_error(-4, f"would derive more than {MAX_IMPORT_NEW_KEYS} post-quantum keys", node.get_wallet_rpc("post_limit").importpqsecret, third["secret"], receive, change, False)
         node.unloadwallet("post_limit")
 
         self.test_lookahead()

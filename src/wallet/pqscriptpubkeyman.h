@@ -54,6 +54,10 @@ public:
     //! MAX_LOOKAHEAD keys past the issuance limit) moves the counter past the issuance limit. No key is derived at
     //! or above it (TopUp), so this bounds the counter; importpqsecret and the loaded records accept up to it.
     static constexpr uint32_t MAX_NEXT_INDEX = MAX_ISSUED + MAX_LOOKAHEAD;
+    //! Most keys one ImportSecret may derive below the next index of each account (from 0 into a wallet without
+    //! these keys, from the current counter into the wallet that holds the secret). Every key is derived at once,
+    //! under the wallet's locks, at about 56 ms each: a mistyped counter must not stall or exhaust the node.
+    static constexpr uint32_t MAX_IMPORT_NEW_KEYS = 1000000;
     static constexpr uint32_t ACCOUNT_RECEIVE = 0;
     static constexpr uint32_t ACCOUNT_CHANGE = 1;
 
