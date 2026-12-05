@@ -93,57 +93,63 @@ are removed.
   up to the switch-off, `exitmweb` moves every confirmed MWEB coin of the
   wallet to one P2MR address. `getbalances` reports them as `mweb_exit`.
 - **Key derivation and backups.** The post-quantum keys are derived from a
-  32-byte secret. Where the wallet has a qualifying master key, the secret is
-  derived from it (HMAC-SHA512 with the tag `BTCO-PQ-SLHDSA-v1`): for a
-  descriptor wallet the root private key of the active receive descriptor (it
-  must sit above a hardened step, as wallet descriptors do), for a legacy HD
-  wallet the HD seed. A backup of the master key (`listdescriptors true`, or
-  the wallet file from before the keys existed) then restores the post-quantum
-  keys. Wallets without a master key (blank or key-only) get a random secret,
-  which earlier backups do not contain. Do not share the root xpub of a wallet:
-  the secret is as safe as the master private key only while its root public
-  key stays private.
-- `getwalletinfo` reports `pq_keys`, `pq_keypoolsize`, and
-  `pq_secret_from_master` (true when the secret follows from the current
-  master key). When it is false, `pq_backup_warning` says how to back the keys
-  up, and `listdescriptors` carries the same warning.
-- **Restoring.** A wallet loaded behind the chain past PQHeight creates its
-  keys from the master key before its rescan, so the P2MR coins are found. The
-  wallet derives 100 keys ahead for receiving and 100 for change
-  (`-pqkeypool`), and a rescan derives further as it finds used ones; coins
-  beyond a larger gap need `keypoolrefill` with a larger number and then
-  `rescanblockchain`.
-- **`pq_rescan_needed`.** `getwalletinfo` shows `pq_rescan_needed: true` when
-  P2MR coins may be missing until a rescan: an encrypted backup restored after
-  PQHeight (locked, so it cannot derive its keys yet), or a locked wallet that
-  saw a payment near the end of its derived keys. Unlock it. The first
-  `walletpassphrase` derives the keys and, if PQHeight is at most 720 blocks
-  back, rescans by itself; otherwise the wallet hands out no P2MR address
-  until `rescanblockchain <PQHeight>` has run with the wallet unlocked.
+  32-byte secret that is **random** (strong randomness) and stored with the
+  wallet's other private keys, encrypted when the wallet is. It is not derived
+  from the seed, the master key or the descriptors: the master public key (the
+  root xpub in the descriptor strings, the legacy HD seed key) is in clear in
+  the wallet file and in descriptor and xpub exports, and a quantum attacker
+  who has it would compute the master private key and with it any secret
+  derived from it. So `listdescriptors true`, the seed, and every wallet backup
+  made before the first post-quantum key do **not** contain it. From the first
+  P2MR address on, back up the wallet file again (`backupwallet`; the
+  graphical wallet asks once), or write down `exportpqsecret`.
+- `getwalletinfo` reports `pq_keys`, `pq_keypoolsize`, `pq_backup_warning`
+  (for every wallet with post-quantum keys; `listdescriptors` and `dumpwallet`
+  carry the same warning) and `pq_secret_from_master`. The latter is true only
+  for wallets of the test builds of 4-5 December 2026, which derived the
+  secret from the master key: they still load and work, but `pq_secret_warning`
+  and a warning at load say that the secret is exposed to a quantum attacker.
+  Move the coins of such a wallet to a new wallet.
+- **Restoring.** Restore the wallet file (`restorewallet`), or import the
+  secret into a new wallet: `importdescriptors` for the classical keys, then
+  `importpqsecret`. The wallet derives 100 keys ahead for receiving and 100 for
+  change (`-pqkeypool`), and a rescan derives further as it finds used ones;
+  coins beyond a larger gap need `keypoolrefill` with a larger number and then
+  `rescanblockchain`. A wallet loaded while the node is still below PQHeight
+  (initial sync) has its stored keys and derives more before its rescan when it
+  is unlocked.
+- **`pq_rescan_needed`.** `getwalletinfo` shows `pq_rescan_needed: true` (and
+  `pq_rescan_from`, a block height) when P2MR coins may be missing until a
+  rescan: the wallet was locked while it processed blocks past PQHeight and found
+  a used address at the end of its stored keys, or could not derive the keys it
+  should keep ahead. The flag is stored in the wallet, so it survives a restart
+  and `loadwallet` warns. Unlock the wallet and run `rescanblockchain
+  <pq_rescan_from>` (or an earlier start); a completed rescan from that height
+  with the wallet unlocked clears it.
 - **`exportpqsecret` / `importpqsecret`.** `exportpqsecret` returns the
   `secret` (hex), a `fingerprint` (first 4 bytes of the hash of the key at
   index 0, hex), and the counters `receive_index` and `change_index`. Write all
   four down. `importpqsecret "secret" receive_index change_index rescan
   "fingerprint"` refuses a secret whose fingerprint differs (a typo, another
-  wallet). It restores the keys into a wallet that has none, or replaces a
-  secret this wallet derived from its own master key and never used (no
-  address handed out, none of its keys seen on chain). Counters from an old
-  export are a lower bound: if more addresses were handed out since, give
-  larger numbers. Anyone who learns the secret can spend the wallet's P2MR
-  coins: keep it offline, like a seed. Both commands are left out of the Qt
-  console history.
-- **Encrypted wallets.** `encryptwallet` replaces the master key. Post-quantum
-  keys that never handed out an address (for example keys prepared with
-  `keypoolrefill`) are derived again from the new master key, so
-  `pq_secret_from_master` stays true. Keys that handed out an address are
-  kept, so existing P2MR addresses stay valid; then an unencrypted copy of the
-  wallet (or an exported secret) can still spend every P2MR coin the wallet
-  receives later, and the secret no longer follows from the new master key.
-  `encryptwallet` and the graphical wallet say so when this applies. Encrypt a
-  wallet before using it, or create it with a passphrase. A locked encrypted
-  wallet hands out addresses only if its stored public keys match the
-  commitment written the last time it was unlocked; otherwise it asks to be
-  unlocked once.
+  wallet). It restores the keys into a wallet that has none, at any time. It
+  replaces a different secret only while the next block is below PQHeight (and
+  the node is not in initial sync), and only if that secret handed out no
+  address and none of its keys was seen on chain: after activation a zero
+  counter does not prove that another copy of the wallet never handed out an
+  address, so the import is refused (import into a new wallet instead).
+  Counters from an old export are a lower bound: if more addresses were handed
+  out since, give larger numbers. Anyone who learns the secret can spend the
+  wallet's P2MR coins: keep it offline, like a seed. Both commands are left out
+  of the Qt console history.
+- **Encrypted wallets.** `encryptwallet` replaces the master key but keeps the
+  post-quantum secret (now encrypted), so existing P2MR addresses stay valid.
+  An unencrypted copy of the wallet (or an exported secret) can therefore still
+  spend every P2MR coin the wallet receives later; `encryptwallet` and the
+  graphical wallet say so. Encrypt a wallet before using it, or create it with
+  a passphrase (it then gets its post-quantum keys at creation). A locked
+  encrypted wallet hands out addresses only if its stored public keys and its
+  encrypted secret match the commitment written the last time it was unlocked;
+  otherwise it asks to be unlocked once.
 - A wallet transaction that a stage makes invalid (a payment to a classical
   address unconfirmed at Phase A, a classical spend unconfirmed at the
   switch-off) is marked abandoned automatically, so its inputs are available
@@ -185,8 +191,10 @@ are removed.
   the most lead time. Back up wallet files again after post-quantum keys are
   created.
 - After the switch-off, `walletprocesspsbt`, `finalizepsbt` and `analyzepsbt`
-  do not report a PSBT complete while it spends a classical output, and say
-  why.
+  do not report a PSBT complete while it spends a classical output, spends
+  P2MR through a script leaf instead of a post-quantum signature, or has an
+  input without UTXO information (then its validity is unknown), and
+  `finalizepsbt` and `analyzepsbt` say why.
 - `decodescript` and `decoderawtransaction` report the type
   `witness_v2_p2mr`.
 
@@ -196,7 +204,7 @@ are removed.
 |---|---|
 | `getdeploymentinfo` | `deployments.pq`, `deployments.pq_phase_a`, `deployments.pq_ec_off` (type `buried`, `active`, `height`), only once PQHeight is set |
 | `getblocktemplate` | `pq_height`, `pq_phase_a_height`, `pq_ec_off_height`, `pq_p2mr_active`, `pq_coinbase_must_be_p2mr` |
-| `getwalletinfo` | `pq_keys`, `pq_keypoolsize`, `pq_secret_from_master`, `pq_backup_warning`, `pq_rescan_needed` |
+| `getwalletinfo` | `pq_keys`, `pq_keypoolsize`, `pq_secret_from_master`, `pq_secret_warning`, `pq_backup_warning`, `pq_rescan_needed`, `pq_rescan_from` |
 | `getbalances` | `mine.classical`, `mine.classical_immature`, `mine.frozen`, `mine.mweb_exit`, `mine.classical_switchoff_height`, `mine.classical_blocks_left`, `watchonly.frozen` |
 | `exportpqsecret` | `secret`, `fingerprint`, `receive_index`, `change_index` |
 | `importpqsecret` | arguments `secret`, `receive_index`, `change_index`, `rescan`, `fingerprint` |
@@ -225,13 +233,15 @@ not relayed.
   anyone until PQHeight, and keeping these payments out of mempools is what
   makes the guard window work. Blocks with such outputs stay valid outside the
   guard window.
-- **Late-upgraded nodes** past PQHeight need `-reindex`. A downgrade after the
-  node recorded that it checked the rules is not detected.
+- **Late-upgraded nodes** past PQHeight need `-reindex`. The record that the
+  node checked the rules carries the schedule (PQHeight, Phase A, switch-off,
+  guard window); under another schedule it counts as missing. A start that
+  only warns (the check could not be done) does not write the record. A downgrade after
+  the node recorded that it checked the rules is not detected.
 - **Kernel features in the MWEB exit window** other than peg-in and peg-out
   are not restricted.
-- **Encrypted wallets restored from an early backup:** the automatic rescan
-  runs from `walletpassphrase` only. The graphical wallet derives the keys at
-  unlock and then reports the error until the user runs the rescan.
+- **A backup made before the first post-quantum key cannot restore P2MR
+  coins.** Back up again after it, or keep `exportpqsecret`.
 - **The Qt PSBT dialog** does not judge PSBTs against the switch-off; the
   broadcast still fails with the consensus error.
 - **Legacy (BDB) wallets** are not tested: this build has no BDB.
