@@ -9,6 +9,7 @@
 #include <util/translation.h>
 #include <wallet/receive.h>
 #include <wallet/rpc/util.h>
+#include <wallet/pqscriptpubkeyman.h>
 #include <wallet/wallet.h>
 
 #include <univalue.h>
@@ -373,7 +374,15 @@ RPCHelpMan keypoolrefill()
     }
     pwallet->TopUpKeyPool(kpSize);
 
-    if (pwallet->GetKeyPoolSize() < kpSize) {
+    // BTCOIL-PQ-001: a wallet without classical keys (a blank wallet with an imported post-quantum secret) has no
+    // classical pool to fill: its post-quantum keys were topped up above.
+    bool classical{false};
+    for (auto spk_man : pwallet->GetActiveScriptPubKeyMans()) {
+        if (spk_man->CanGetAddresses(KeyPurpose::EXTERNAL) || spk_man->CanGetAddresses(KeyPurpose::INTERNAL)) classical = true;
+    }
+    const PQScriptPubKeyMan* pq_man{pwallet->GetPQScriptPubKeyMan()};
+    const bool pq_only{!classical && pq_man && pq_man->IsSetUp()};
+    if (!pq_only && pwallet->GetKeyPoolSize() < kpSize) {
         throw JSONRPCError(RPC_WALLET_ERROR, "Error refreshing keypool.");
     }
 

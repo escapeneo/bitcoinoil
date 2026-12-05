@@ -118,6 +118,8 @@ class PQBackupTest(BitcoinOilTestFramework):
         self.log.info("...and from PQHeight hands out post-quantum receive and change addresses without classical keys")
         assert post_blank.getnewaddress().startswith(P2MR_PREFIX)
         assert post_blank.getrawchangeaddress().startswith(P2MR_PREFIX)
+        post_blank.keypoolrefill(10)  # no classical pool to fill: not an error
+        assert post_blank.getwalletinfo()["pq_keypoolsize"] >= 10
         self.log.info("Counters: import accepts every state the wallet can reach (issuance limit + largest lookahead), not more")
         MAX_NEXT_INDEX = (1 << 30) + 100000
         node.createwallet(wallet_name="post_limit", blank=True)
