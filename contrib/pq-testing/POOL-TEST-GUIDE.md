@@ -24,7 +24,7 @@ Other things to check:
 - The dust limit for a `btco1z…` output is **6,198 sat** (0.00006198 BTCO). Set the minimum payout above it.
 - Miners need new `btco1z…` payout addresses before Phase A.
 - **Backups:** post-quantum keys come from a new random secret that old wallet backups do not contain. Back up the pool wallet again after its first `btco1z…` address (`backupwallet`), and keep `exportpqsecret` output as a second copy. See step 4b.
-- **Encrypted (locked) pool wallets keep working:** `getauxblock` and `getnewaddress` hand out `btco1z…` addresses while the wallet is locked, as long as the wallet was unlocked once after its post-quantum keys were created. Wallets from rc2 test builds are accepted too.
+- **Encrypted (locked) pool wallets keep working:** `getauxblock` and `getnewaddress` hand out `btco1z…` addresses while the wallet is locked, as long as the wallet was unlocked once after its post-quantum keys were created. If it was not, `getauxblock` pays a classical address until Phase A and fails from Phase A. Wallets from rc2 test builds are accepted too.
 - **Multisig and time locks:** after EC-off only single-key `btco1z…` coins can be spent; there is no post-quantum multisig. If pool funds sit in a multisig or time-locked wallet, move them to a single-key `btco1z…` address before EC-off.
 - **MWEB is paused at PQHeight.** If the pool wallet holds MWEB coins, move them out before EC-off; after PQHeight they can only go to a `btco1z…` address.
 
@@ -96,7 +96,7 @@ Once the upgrade is scheduled the template carries `pq_p2mr_active` (true from b
 
 Both merge-mining calls are covered:
 - `createauxblock <address>`: you choose the payout address, so from Phase A it must be a `btco1z…` address.
-- `getauxblock` (wallet): the node picks the payout address by itself and switches to a `btco1z…` address automatically from Phase A. The wallet must be loaded.
+- `getauxblock` (wallet): the node picks the payout address by itself and switches to a `btco1z…` address automatically from PQHeight. The wallet must be loaded. If a locked wallet has no usable post-quantum keys (it was never unlocked after they were created), `getauxblock` pays a classical address of the same wallet from PQHeight until Phase A and warns about it; from Phase A it fails with instructions. Unlock the wallet once and run `keypoolrefill` before PQHeight to avoid this.
 
 ```bash
 pqcli -rpcwallet=pool getauxblock     # wallet version, if your pool uses it

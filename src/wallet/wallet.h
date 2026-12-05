@@ -920,6 +920,9 @@ public:
     //! P2MR from PQHeight, otherwise of the given classical type. It does not depend on the height the wallet
     //! has processed, so a block template and its payout cannot disagree when the wallet lags the chain.
     util::Result<CTxDestination> GetNewCoinbaseDestination(OutputType type, int block_height);
+    //! BTCOIL-PQ-001: a classical coinbase destination whatever the stage (the getauxblock fallback from PQHeight
+    //! until Phase A, for a wallet that cannot pay a new post-quantum address).
+    util::Result<CTxDestination> GetNewClassicalCoinbaseDestination(OutputType type);
     //! Why this wallet could not hand out a new P2MR receive address without being unlocked first (no
     //! post-quantum keys yet, or fewer than min_unused derived ahead), or nullopt if it can.
     std::optional<bilingual_str> PQAddressesNeedUnlock(unsigned int min_unused) const;

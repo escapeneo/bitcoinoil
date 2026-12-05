@@ -8,7 +8,8 @@
   height of the block it builds.
 - getblocktemplate reports the stage heights and whether the coinbase must be P2MR (from Phase A).
 - getauxblock pays the type of address the block being built needs. A locked wallet that could not pay new
-  post-quantum addresses is warned before PQHeight, and told what to do when it fails at PQHeight.
+  post-quantum addresses is warned before PQHeight, pays a classical address of its own from PQHeight until
+  Phase A (the classical fallback), and is told what to do when it fails from Phase A.
 - createauxblock and getauxblock blocks include witness (P2MR) spends: after the switch-off nothing else confirms.
 
 Stages on this regtest chain: PQHeight 120, Phase A 125, EC switch-off 140.
@@ -127,6 +128,8 @@ class PQMiningTest(BitcoinOilTestFramework):
         assert_equal(work["height"], 111)
         assert "unlock" in work["warning"].lower() and "keypoolrefill" in work["warning"], work
         assert "createauxblock" in work["warning"]
+        assert f"Until block {PHASE_A} (Phase A) it then pays a classical address" in work["warning"], work
+        assert "getauxblock fails unless the wallet has post-quantum keys" in work["warning"], work
         assert_equal(self.mine_getauxblock(pool), "witness_v0_keyhash")
 
         self.log.info("keypoolrefill creates the post-quantum keys ahead of the upgrade; the warning goes away")
@@ -138,12 +141,9 @@ class PQMiningTest(BitcoinOilTestFramework):
         assert "warning" not in pool.getauxblock()
         assert_raises_rpc_error(-4, "not available before block", pool.getnewaddress, "", "p2mr")  # keys, no address
 
-        self.log.info("At PQHeight a locked wallet without post-quantum keys fails with what to do")
         node.createwallet(wallet_name="pool2", passphrase="pass")
         pool2 = node.get_wallet_rpc("pool2")
         self.mine_to(PQ_HEIGHT - 1, self.legacy)
-        assert_raises_rpc_error(-12, "Unlock the wallet (walletpassphrase) and run keypoolrefill", pool2.getauxblock)
-        assert_raises_rpc_error(-12, "createauxblock and a fixed P2MR address", pool2.getauxblock)
 
         self.log.info("The prepared locked wallet pays the first post-quantum block to a new P2MR address")
         assert "warning" not in pool.getauxblock()
@@ -154,7 +154,26 @@ class PQMiningTest(BitcoinOilTestFramework):
         node.invalidateblock(node.getblockhash(PQ_HEIGHT - 1))  # the next block is below PQHeight again
         assert_equal(self.mine_getauxblock(pool), "witness_v0_keyhash")
 
+        self.log.info("From PQHeight until Phase A a locked wallet without post-quantum keys pays classical keys")
+        assert_equal(node.getblockcount(), PQ_HEIGHT - 1)
+        assert_equal(pool2.getwalletinfo()["pq_keys"], False)
+        payouts = set()
+        with node.assert_debug_log(["pays a classical address of this wallet", f"From block {PHASE_A} (Phase A)"]):
+            while node.getblockcount() < PHASE_A - 1:
+                work = pool2.getauxblock()
+                assert "Phase A" in work["warning"], work
+                assert_equal(self.mine_getauxblock(pool2), "witness_v0_keyhash")
+                payouts.add(node.getblock(node.getbestblockhash(), 2)["tx"][0]["vout"][0]["scriptPubKey"]["address"])
+        assert_equal(len(payouts), PHASE_A - PQ_HEIGHT)  # a new key for each block found, as before PQHeight
+        for address in payouts:
+            assert pool2.getaddressinfo(address)["ismine"]
+        self.log.info("From Phase A it fails with what to do")
+        assert_raises_rpc_error(-12, "Phase A", pool2.getauxblock)
+        assert_raises_rpc_error(-12, "Unlock the wallet (walletpassphrase) and run keypoolrefill", pool2.getauxblock)
+        assert_raises_rpc_error(-12, "createauxblock and a fixed P2MR address", pool2.getauxblock)
+
         self.log.info("Back to the longer chain")
+        node.invalidateblock(node.getblockhash(PQ_HEIGHT))  # this branch becomes shorter than the old one
         node.reconsiderblock(old_111)
         assert_equal(node.getblockcount(), tip)
 

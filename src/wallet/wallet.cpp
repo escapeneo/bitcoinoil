@@ -3608,6 +3608,13 @@ util::Result<CTxDestination> CWallet::GetNewCoinbaseDestination(const OutputType
     return NewClassicalDestination(type, "");
 }
 
+util::Result<CTxDestination> CWallet::GetNewClassicalCoinbaseDestination(OutputType type)
+{
+    LOCK(cs_wallet);
+    if (type == OutputType::MWEB) type = OutputType::BECH32;
+    return NewClassicalDestination(type, "");
+}
+
 std::optional<bilingual_str> CWallet::PQAddressesNeedUnlock(const unsigned int min_unused) const
 {
     LOCK(cs_wallet);

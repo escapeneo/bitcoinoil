@@ -216,6 +216,12 @@ are removed.
   unlock the wallet once and run `keypoolrefill`. This creates the post-quantum
   keys so that the wallet can pay to them while locked. From 2,016 blocks
   before PQHeight `getauxblock` returns a `warning` if this was not done.
+  If it was not done, from PQHeight until Phase A `getauxblock` pays a new
+  classical address of the same wallet instead (the classical fallback), and
+  the node log says so. From Phase A a classical payout is invalid, so
+  `getauxblock` fails with instructions until the wallet has post-quantum keys.
+  A found block is always submitted, whatever address it pays. No wallet lock
+  is held while a block is built or submitted.
 - Block weight limits are unchanged. One post-quantum input takes about 8,150
   weight units, so a block holds at most about 490. Verified signatures are
   cached between the mempool and the block.

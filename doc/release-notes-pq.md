@@ -112,7 +112,9 @@ Mining and pools
 - Pools that mine to a locked wallet with `getauxblock` must unlock it once and
   run `keypoolrefill` before PQHeight, so that the post-quantum keys exist; from
   2,016 blocks before PQHeight `getauxblock` returns a `warning` if this was
-  not done, and from PQHeight it fails with instructions.
+  not done. Without post-quantum keys it pays a classical address of the same
+  wallet from PQHeight until Phase A, and from Phase A it fails with
+  instructions, because a classical payout is then invalid.
 
 Raw transactions and PSBT
 -------------------------

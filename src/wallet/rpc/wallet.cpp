@@ -950,6 +950,8 @@ static constexpr size_t MAX_GETAUXBLOCK_JOBS{10000};
 static constexpr unsigned int PQ_AUXBLOCK_MIN_UNUSED{10};
 /** The last height for which the warning was logged (once per block, not per call).  */
 static int g_getauxblock_warned_height GUARDED_BY(g_getauxblock_mutex){-1};
+/** The last height for which the classical fallback was logged.  */
+static int g_getauxblock_fallback_warned_height GUARDED_BY(g_getauxblock_mutex){-1};
 
 static RPCHelpMan getauxblock()
 {
@@ -1012,9 +1014,18 @@ static RPCHelpMan getauxblock()
         for (int attempt{0};; ++attempt) {
             const int block_height{chain.getHeight().value_or(-1) + 1};
             const bool pay_pq{consensus.IsPQActive(block_height)};
+            // From PQHeight until Phase A a classical payout is still valid. A wallet that cannot pay a new
+            // post-quantum address now (locked, and its post-quantum keys were never created or none is left
+            // derived ahead) pays a classical address of its own instead of failing; from Phase A it fails.
+            bool classical_fallback{false};
             CScript script_pub_key;
             {
                 LOCK(pwallet->cs_wallet);
+                if (pay_pq && !consensus.IsPQPhaseA(block_height)) {
+                    const PQScriptPubKeyMan* pq_man = pwallet->GetPQScriptPubKeyMan();
+                    const bool pq_usable{pq_man && pq_man->IsSetUp() && (pq_man->CanGetAddresses(KeyPurpose::EXTERNAL) || !pwallet->IsLocked())};
+                    classical_fallback = !pq_usable;
+                }
                 auto it = g_getauxblock_destinations.find(pwallet.get());
                 // The cached payout must still be spendable by this very wallet: never a script that is only
                 // watched, and a P2MR one only if the post-quantum key manager holds its key AND handed it out
@@ -1037,15 +1048,38 @@ static RPCHelpMan getauxblock()
                 // A cached payout address must match the stage of the block being built. A classical one is
                 // invalid from Phase A; a P2MR one is anyone-can-spend if a reorg took the chain below PQHeight.
                 if (it != g_getauxblock_destinations.end()
-                    && GetScriptForDestination(it->second.dest).IsPayToMerkleRoot() != pay_pq) {
+                    && GetScriptForDestination(it->second.dest).IsPayToMerkleRoot() != pay_pq
+                    && !(classical_fallback && !GetScriptForDestination(it->second.dest).IsPayToMerkleRoot())) {
                     g_getauxblock_destinations.erase(it);
                     it = g_getauxblock_destinations.end();
                 }
                 if (it == g_getauxblock_destinations.end()) {
-                    auto dest = pwallet->GetNewCoinbaseDestination(pwallet->m_default_address_type, block_height);
+                    auto dest = classical_fallback ? util::Result<CTxDestination>{util::Error{}}
+                                                   : pwallet->GetNewCoinbaseDestination(pwallet->m_default_address_type, block_height);
+                    if (!dest && pay_pq && !consensus.IsPQPhaseA(block_height)) {
+                        // The classical fallback (also when a post-quantum address could not be handed out for
+                        // another reason): a classical key of this wallet, if it has any.
+                        const std::string pq_error{util::ErrorString(dest).original};
+                        dest = pwallet->GetNewClassicalCoinbaseDestination(pwallet->m_default_address_type);
+                        if (dest) {
+                            classical_fallback = true;
+                            if (g_getauxblock_fallback_warned_height != block_height) {
+                                g_getauxblock_fallback_warned_height = block_height;
+                                pwallet->WalletLogPrintf("getauxblock: WARNING: block %d pays a classical address of this wallet: it cannot pay a new post-quantum (P2MR) address now%s. "
+                                                         "From block %d (Phase A) classical payouts are invalid and getauxblock fails unless the wallet has post-quantum keys: "
+                                                         "unlock it (walletpassphrase) and run keypoolrefill.\n",
+                                                         block_height, pq_error.empty() ? "" : " (" + pq_error + ")", consensus.PQPhaseAHeight);
+                            }
+                        } else if (!pq_error.empty()) {
+                            dest = util::Error{Untranslated(pq_error)};
+                        }
+                    }
                     if (!dest) {
                         std::string error{util::ErrorString(dest).original};
                         if (pay_pq) {
+                            if (consensus.IsPQPhaseA(block_height)) {
+                                error += strprintf(" From block %d (Phase A) every block reward must go to a post-quantum (P2MR) address, so getauxblock can no longer pay a classical one.", consensus.PQPhaseAHeight);
+                            }
                             error += strprintf(" From block %d getauxblock pays every block to a new post-quantum (P2MR) address of this wallet. "
                                                "Unlock the wallet (walletpassphrase) and run keypoolrefill so that post-quantum addresses are derived ahead, "
                                                "or mine with createauxblock and a fixed P2MR address.", consensus.PQHeight);
@@ -1064,17 +1098,22 @@ static RPCHelpMan getauxblock()
                 if (attempt < 2 && find_value(e, "code").isNum() && find_value(e, "code").getInt<int>() == RPC_INVALID_ADDRESS_OR_KEY) continue;
                 throw;
             }
-            // Re-check against the block actually built before handing it out.
+            // Re-check against the block actually built before handing it out. A classical payout is valid below
+            // Phase A, but from PQHeight only as the fallback above.
             const int job_height{find_value(job, "height").getInt<int>()};
-            if (consensus.IsPQActive(job_height) != script_pub_key.IsPayToMerkleRoot()) {
+            const bool payout_ok{script_pub_key.IsPayToMerkleRoot() ? consensus.IsPQActive(job_height)
+                                                                     : !consensus.IsPQPhaseA(job_height) && (!consensus.IsPQActive(job_height) || classical_fallback)};
+            if (!payout_ok) {
                 if (attempt < 2) continue;
                 throw JSONRPCError(RPC_MISC_ERROR, "The chain moved across a post-quantum stage while the block was built: call getauxblock again");
             }
             if (consensus.PQHeight != std::numeric_limits<int>::max() && job_height >= consensus.PQHeight - CWallet::PQ_PREPARE_BLOCKS) {
-                if (const auto why = pwallet->PQAddressesNeedUnlock(PQ_AUXBLOCK_MIN_UNUSED)) {
+                if (const auto why = pwallet->PQAddressesNeedUnlock(PQ_AUXBLOCK_MIN_UNUSED); why && !consensus.IsPQPhaseA(job_height)) {
                     const std::string warning{strprintf("From block %d getauxblock pays every block to a new post-quantum (P2MR) address, but %s. "
+                                                        "Until block %d (Phase A) it then pays a classical address of this wallet instead; from Phase A classical payouts are invalid "
+                                                        "and getauxblock fails unless the wallet has post-quantum keys. "
                                                         "Unlock the wallet (walletpassphrase) and run keypoolrefill, or mine with createauxblock and a fixed P2MR address.",
-                                                        consensus.PQHeight, why->original)};
+                                                        consensus.PQHeight, why->original, consensus.PQPhaseAHeight)};
                     job.pushKV("warning", warning);
                     if (g_getauxblock_warned_height != job_height) {
                         g_getauxblock_warned_height = job_height;
