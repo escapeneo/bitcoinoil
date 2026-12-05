@@ -1108,7 +1108,8 @@ bool WalletBatch::IsKeyType(const std::string& strType)
             strType == DBKeys::COIN ||
             strType == DBKeys::MWEB_SPEND_KEY_SCRUB ||
             strType == DBKeys::PQ_SECRET || strType == DBKeys::PQ_CSECRET || strType == DBKeys::PQ_CHECK ||
-            strType == DBKeys::PQ_KEY || strType == DBKeys::PQ_NEXT);
+            strType == DBKeys::PQ_KEY || strType == DBKeys::PQ_NEXT || strType == DBKeys::PQ_KEYSHASH ||
+            strType == DBKeys::PQ_ORIGIN || strType == DBKeys::PQ_RESCAN);
 }
 
 DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
