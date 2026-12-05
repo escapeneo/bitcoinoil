@@ -111,6 +111,7 @@ class PQBackupTest(BitcoinOilTestFramework):
         self.test_backup_warnings()
         self.test_export_import()
         self.test_restore_from_descriptors(miner)
+        self.test_same_master_different_pq_keys()
         self.test_encryption_keeps_secret()
         self.test_restore_encrypted_after_keys(miner)
         self.test_restore_early_backup(early_backups, early_exports)
@@ -388,6 +389,26 @@ class PQBackupTest(BitcoinOilTestFramework):
         restored.sendtoaddress(miner.getnewaddress(), 2.5)
         self.generate(self.nodes[0], 1)
         assert restored.getbalance() < Decimal("0.5")
+
+    def test_same_master_different_pq_keys(self):
+        self.log.info("Two wallets that import the same xprv as active descriptors get different P2MR addresses")
+        node1 = self.nodes[1]
+        requests = self.descriptor_requests(node1.get_wallet_rpc("seeded"))
+        assert any(r["active"] for r in requests)
+        addresses, fingerprints = [], []
+        for name in ("same_xprv_a", "same_xprv_b"):
+            node1.createwallet(wallet_name=name, blank=True)
+            w = node1.get_wallet_rpc(name)
+            assert all(r["success"] for r in w.importdescriptors(requests))
+            addresses.append(w.getnewaddress())
+            info = w.getwalletinfo()
+            assert_equal(info["pq_secret_from_master"], False)
+            fingerprints.append(w.exportpqsecret()["fingerprint"])
+        assert all(a.startswith(P2MR_PREFIX) for a in addresses)
+        # ...the post-quantum secret is random: never derived from the imported master key.
+        assert addresses[0] != addresses[1]
+        assert fingerprints[0] != fingerprints[1]
+        assert fingerprints[0] != node1.get_wallet_rpc("seeded").exportpqsecret()["fingerprint"]
 
     @staticmethod
     def descriptor_requests(wallet):
