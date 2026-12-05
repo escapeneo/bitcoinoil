@@ -292,7 +292,7 @@ class PQEdgeTest(BitcoinOilTestFramework):
         node.unloadwallet("pqenc")
         wallets = os.path.join(node.datadir, self.chain, "wallets")
         source = os.path.join(wallets, "pqenc", "wallet.dat")
-        for name in ("pqenc_ok", "pqenc_bad", "pqenc_rc2"):
+        for name in ("pqenc_ok", "pqenc_bad", "pqenc_rc2", "pqenc_badsecret"):
             os.makedirs(os.path.join(wallets, name))
             shutil.copyfile(source, os.path.join(wallets, name, "wallet.dat"))
         conn = sqlite3.connect(os.path.join(wallets, "pqenc_bad", "wallet.dat"))
@@ -315,6 +315,18 @@ class PQEdgeTest(BitcoinOilTestFramework):
         node.unloadwallet("pqenc_bad")
         node.loadwallet("pqenc_bad")
         assert_equal(node.get_wallet_rpc("pqenc_bad").getnewaddress(), node.get_wallet_rpc("pqenc_ok").getnewaddress())
+
+        self.log.info("A damaged encrypted secret: the locked wallet hands out no address it could never spend")
+        conn = sqlite3.connect(os.path.join(wallets, "pqenc_badsecret", "wallet.dat"))
+        key = db_key("pqcsecret")
+        v = bytearray(conn.execute("SELECT value FROM main WHERE key = ?", (key,)).fetchone()[0])
+        v[-1] ^= 0x01
+        assert_equal(conn.execute("UPDATE main SET value = ? WHERE key = ?", (bytes(v), key)).rowcount, 1)
+        conn.commit()
+        conn.close()
+        node.loadwallet("pqenc_badsecret")
+        assert_raises_rpc_error(None, "Unlock the wallet once", node.get_wallet_rpc("pqenc_badsecret").getnewaddress)
+        node.unloadwallet("pqenc_badsecret")
 
         self.log.info("A wallet of the rc2 test build (no commitment record) hands out addresses while locked")
         rc2_path = os.path.join(wallets, "pqenc_rc2", "wallet.dat")

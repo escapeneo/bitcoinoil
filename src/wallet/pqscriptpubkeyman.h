@@ -157,13 +157,14 @@ private:
     bool m_rescan_needed GUARDED_BY(cs_pq){false};      //!< pending, not recorded yet
     std::optional<int> m_rescan_from GUARDED_BY(cs_pq); //!< recorded ("pqrescan")
     uint64_t m_rescan_epoch GUARDED_BY(cs_pq){0};       //!< counts MarkRescanPending calls
-    //! Commitment to the stored public keys (record "pqkeyshash"), written whenever they were derived or checked
-    //! with the secret. A locked wallet, which cannot re-derive them, hands out an address only if the stored
-    //! keys still match it.
+    //! Commitment to the stored public keys and the encrypted secret (record "pqkeyshash"), written whenever they
+    //! were derived or checked with the secret. A locked wallet, which cannot re-derive them or decrypt the
+    //! secret, hands out an address only if the stored records still match it.
     uint256 m_loaded_keys_hash GUARDED_BY(cs_pq);
     bool m_have_keys_hash GUARDED_BY(cs_pq){false};
     bool m_keys_authentic GUARDED_BY(cs_pq){false};
-    uint256 ComputeKeysHash() const EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
+    //! v2 (current) also covers the encrypted secret; v1 is the round-3 format, accepted while locked.
+    uint256 ComputeKeysHash(bool v2 = true) const EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
     bool WriteKeysHash(WalletBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(cs_pq);
     CKeyingMaterial m_secret GUARDED_BY(cs_pq);                    //!< plaintext secret (unencrypted wallets)
     std::vector<unsigned char> m_crypted_secret GUARDED_BY(cs_pq); //!< encrypted secret (encrypted wallets)

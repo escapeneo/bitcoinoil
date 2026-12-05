@@ -34,6 +34,25 @@ slhdsa::PublicKey ToPubKey(const std::vector<unsigned char>& v)
 
 using KeyId = std::pair<uint32_t, uint32_t>;
 
+/** The commitment to the stored post-quantum records (record "pqkeyshash"): the check key, every (account, index,
+ *  public key) in order and, from version 2 on, a hash of the encrypted secret (or a marker for a plaintext one),
+ *  so that a damaged ciphertext is noticed by a locked wallet too. Version 1 (round 3 test build) had no secret. */
+uint256 KeysCommitment(const slhdsa::PublicKey& check, const std::map<KeyId, slhdsa::PublicKey>& keys, const std::vector<unsigned char>& crypted, bool v2)
+{
+    HashWriter hasher{};
+    hasher << std::string{v2 ? "BitcoinOil post-quantum key records v2" : "BitcoinOil post-quantum key records"};
+    hasher.write(MakeByteSpan(check));
+    for (const auto& [id, pk] : keys) { // ordered by (account, index)
+        hasher << id.first << id.second;
+        hasher.write(MakeByteSpan(pk));
+    }
+    if (v2) {
+        hasher << uint8_t{crypted.empty() ? uint8_t{0} : uint8_t{1}};
+        if (!crypted.empty()) hasher << Hash(crypted);
+    }
+    return hasher.GetSHA256();
+}
+
 /** Derive the public keys of `ids`. SLH-DSA key generation costs about 56 ms per key, so a lookahead of 100
  *  keys per account would take over 10 s on one core: use up to 8 threads. p2mr::DeriveKey is a pure function
  *  of its arguments. Returns false if any derivation failed. */
@@ -192,16 +211,10 @@ bool PQScriptPubKeyMan::SetupFromSecret(const CKeyingMaterial& secret, uint32_t 
     }
     ok = ok && batch.WritePQNextIndex(ACCOUNT_RECEIVE, next[ACCOUNT_RECEIVE]) && batch.WritePQNextIndex(ACCOUNT_CHANGE, next[ACCOUNT_CHANGE]);
     {
-        // Commitment to exactly these keys (see ComputeKeysHash), so that a locked wallet can hand them out.
-        HashWriter hasher{};
-        hasher << std::string{"BitcoinOil post-quantum key records"};
-        hasher.write(MakeByteSpan(check));
-        std::map<KeyId, slhdsa::PublicKey> ordered(keys.begin(), keys.end());
-        for (const auto& [id, pk] : ordered) {
-            hasher << id.first << id.second;
-            hasher.write(MakeByteSpan(pk));
-        }
-        const uint256 keys_hash{hasher.GetSHA256()};
+        // Commitment to exactly these keys and this encrypted secret (see ComputeKeysHash), so that a locked wallet
+        // can hand them out.
+        const std::map<KeyId, slhdsa::PublicKey> ordered(keys.begin(), keys.end());
+        const uint256 keys_hash{KeysCommitment(check, ordered, crypted, /*v2=*/true)};
         ok = ok && batch.WritePQKeysHash(keys_hash);
         if (ok) {
             m_loaded_keys_hash = keys_hash;
@@ -276,16 +289,9 @@ std::optional<std::string> PQScriptPubKeyMan::Fingerprint(const CKeyingMaterial&
     return FingerprintOfCheckKey(pk);
 }
 
-uint256 PQScriptPubKeyMan::ComputeKeysHash() const
+uint256 PQScriptPubKeyMan::ComputeKeysHash(bool v2) const
 {
-    HashWriter hasher{};
-    hasher << std::string{"BitcoinOil post-quantum key records"};
-    hasher.write(MakeByteSpan(m_check_pubkey));
-    for (const auto& [id, pk] : m_keys) { // ordered by (account, index)
-        hasher << id.first << id.second;
-        hasher.write(MakeByteSpan(pk));
-    }
-    return hasher.GetSHA256();
+    return KeysCommitment(m_check_pubkey, m_keys, m_crypted_secret, v2);
 }
 
 bool PQScriptPubKeyMan::WriteKeysHash(WalletBatch& batch)
@@ -305,7 +311,8 @@ bool PQScriptPubKeyMan::WriteKeysHash(WalletBatch& batch)
 bool PQScriptPubKeyMan::NeedsKeysHash() const
 {
     LOCK(cs_pq);
-    return IsSetUp() && !m_have_keys_hash;
+    // Missing (rc2), or of the round-3 format that does not cover the encrypted secret.
+    return IsSetUp() && (!m_have_keys_hash || ComputeKeysHash() != m_loaded_keys_hash);
 }
 
 void PQScriptPubKeyMan::LoadKeysHash(const uint256& hash)
@@ -551,9 +558,13 @@ util::Result<CTxDestination> PQScriptPubKeyMan::NextDestination(uint32_t account
         } else {
             // Locked: the keys cannot be re-derived. Hand one out only if the stored keys still match the
             // commitment written when they were derived; coins sent to a damaged key could never be spent.
-            // Wallets of the rc2 test build have no commitment: they are trusted as they are (as rc2 did), and
-            // the commitment is written when the wallet is next unlocked (CWallet::Unlock).
-            if (!m_keys_authentic) m_keys_authentic = !m_have_keys_hash || ComputeKeysHash() == m_loaded_keys_hash;
+            // The commitment covers the encrypted secret too: a damaged ciphertext, which could never sign for the
+            // address, stops it as well. Wallets of the rc2 test build have no commitment, and those of the round-3
+            // build one that does not cover the secret: they are trusted as they are (as those builds did), and the
+            // current commitment is written when the wallet is next unlocked (CWallet::Unlock).
+            if (!m_keys_authentic) {
+                m_keys_authentic = !m_have_keys_hash || ComputeKeysHash() == m_loaded_keys_hash || ComputeKeysHash(/*v2=*/false) == m_loaded_keys_hash;
+            }
             if (!m_keys_authentic) {
                 return util::Error{_("Error: the post-quantum keys of this wallet have to be checked before a new address is handed out. Unlock the wallet once (walletpassphrase).")};
             }
@@ -746,10 +757,15 @@ bool PQScriptPubKeyMan::Encrypt(const CKeyingMaterial& master_key, WalletBatch* 
     if (m_secret.empty()) return true; // not set up yet: nothing to encrypt
     std::vector<unsigned char> crypted;
     if (!EncryptSecret(master_key, m_secret, SecretIV(), crypted)) return false;
+    // Whether the records matched the commitment before: only then is it written again over the new ciphertext.
+    const bool commitment_matched{m_have_keys_hash && (ComputeKeysHash() == m_loaded_keys_hash || ComputeKeysHash(/*v2=*/false) == m_loaded_keys_hash)};
     if (!batch->WritePQCryptedSecret(crypted)) return false;
     m_crypted_secret = std::move(crypted);
     CKeyingMaterial().swap(m_secret); // release (and thereby cleanse) the plaintext buffer, not just empty it
     m_decryption_checked = true;
+    // The commitment covers the encrypted secret: write it again over the new ciphertext (same transaction). If it
+    // did not match before, it is left for the next unlock (TopUp checks the keys with the secret first).
+    if (commitment_matched && !WriteKeysHash(*batch)) return false;
     return true;
 }
 
