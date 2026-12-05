@@ -132,6 +132,9 @@ public:
     bool LoadNextIndex(uint32_t account, uint32_t next);
     bool LoadOrigin(uint8_t origin, const CKeyID& master_id);
     void LoadKeysHash(const uint256& hash);
+    //! True for wallets set up without the commitment to their keys (rc2 test build): it is written at the next
+    //! unlock (TopUp).
+    bool NeedsKeysHash() const;
 
 private:
     const uint32_t m_lookahead;

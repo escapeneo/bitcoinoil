@@ -314,6 +314,12 @@ bool PQScriptPubKeyMan::WriteKeysHash(WalletBatch& batch)
     return true;
 }
 
+bool PQScriptPubKeyMan::NeedsKeysHash() const
+{
+    LOCK(cs_pq);
+    return IsSetUp() && !m_have_keys_hash;
+}
+
 void PQScriptPubKeyMan::LoadKeysHash(const uint256& hash)
 {
     LOCK(cs_pq);
@@ -433,17 +439,46 @@ bool PQScriptPubKeyMan::TopUp(unsigned int size)
         }
         return false;
     }
-    WalletBatch batch(m_storage.GetDatabase());
-    if (!VerifyUnissuedKeys(secret, batch)) return false;
     std::vector<slhdsa::PublicKey> pubkeys;
     if (!DerivePubKeys(secret, missing, pubkeys)) return false;
-    for (size_t i = 0; i < missing.size(); ++i) {
-        if (!batch.WritePQKey(missing[i].first, missing[i].second, std::vector<unsigned char>(pubkeys[i].begin(), pubkeys[i].end()))) return false;
-        AddKey(missing[i].first, missing[i].second, pubkeys[i]);
+    // The new keys and the commitment over all keys go to disk in one transaction: a locked wallet must never
+    // find keys on disk that its commitment does not cover, or a commitment over keys that are not there.
+    WalletBatch batch(m_storage.GetDatabase());
+    if (!batch.TxnBegin()) {
+        LogPrintf("ERROR: could not start a wallet database transaction to store post-quantum keys.\n");
+        return false;
+    }
+    if (!VerifyUnissuedKeys(secret, batch)) {
+        batch.TxnAbort();
+        return false;
+    }
+    bool ok{true};
+    for (size_t i = 0; ok && i < missing.size(); ++i) {
+        ok = batch.WritePQKey(missing[i].first, missing[i].second, std::vector<unsigned char>(pubkeys[i].begin(), pubkeys[i].end()));
+    }
+    // Every stored key that can still be handed out now comes from the secret: commit to them.
+    const uint256 old_hash{m_loaded_keys_hash};
+    const bool old_have_hash{m_have_keys_hash}, old_authentic{m_keys_authentic};
+    if (ok) {
+        for (size_t i = 0; i < missing.size(); ++i) AddKey(missing[i].first, missing[i].second, pubkeys[i]);
+        ok = WriteKeysHash(batch);
+    }
+    if (!ok || !batch.TxnCommit()) {
+        if (ok) LogPrintf("ERROR: could not commit the post-quantum keys to the wallet database.\n");
+        else batch.TxnAbort();
+        for (size_t i = 0; i < missing.size(); ++i) {
+            if (const auto it{m_keys.find(missing[i])}; it != m_keys.end()) {
+                m_scripts.erase(p2mr::BuildSingleKeyOutput(it->second).script_pubkey);
+                m_keys.erase(it);
+            }
+        }
+        m_loaded_keys_hash = old_hash;
+        m_have_keys_hash = old_have_hash;
+        m_keys_authentic = old_authentic;
+        LogPrintf("ERROR: could not store post-quantum keys and their commitment.\n");
+        return false;
     }
     m_topup_blocked_by_lock = false;
-    // Every stored key that can still be handed out now comes from the secret: commit to them.
-    if (!WriteKeysHash(batch)) LogPrintf("ERROR: could not record the commitment to the post-quantum keys; a locked wallet will ask to be unlocked before it hands out an address.\n");
     return true;
 }
 
@@ -470,7 +505,9 @@ util::Result<CTxDestination> PQScriptPubKeyMan::NextDestination(uint32_t account
         } else {
             // Locked: the keys cannot be re-derived. Hand one out only if the stored keys still match the
             // commitment written when they were derived; coins sent to a damaged key could never be spent.
-            if (!m_keys_authentic) m_keys_authentic = m_have_keys_hash && ComputeKeysHash() == m_loaded_keys_hash;
+            // Wallets of the rc2 test build have no commitment: they are trusted as they are (as rc2 did), and
+            // the commitment is written when the wallet is next unlocked (CWallet::Unlock).
+            if (!m_keys_authentic) m_keys_authentic = !m_have_keys_hash || ComputeKeysHash() == m_loaded_keys_hash;
             if (!m_keys_authentic) {
                 return util::Error{_("Error: the post-quantum keys of this wallet have to be checked before a new address is handed out. Unlock the wallet once (walletpassphrase).")};
             }

@@ -260,7 +260,7 @@ class PQEdgeTest(BitcoinOilTestFramework):
         node.unloadwallet("pqenc")
         wallets = os.path.join(node.datadir, self.chain, "wallets")
         source = os.path.join(wallets, "pqenc", "wallet.dat")
-        for name in ("pqenc_ok", "pqenc_bad"):
+        for name in ("pqenc_ok", "pqenc_bad", "pqenc_rc2"):
             os.makedirs(os.path.join(wallets, name))
             shutil.copyfile(source, os.path.join(wallets, name, "wallet.dat"))
         conn = sqlite3.connect(os.path.join(wallets, "pqenc_bad", "wallet.dat"))
@@ -283,6 +283,24 @@ class PQEdgeTest(BitcoinOilTestFramework):
         node.unloadwallet("pqenc_bad")
         node.loadwallet("pqenc_bad")
         assert_equal(node.get_wallet_rpc("pqenc_bad").getnewaddress(), node.get_wallet_rpc("pqenc_ok").getnewaddress())
+
+        self.log.info("A wallet of the rc2 test build (no commitment record) hands out addresses while locked")
+        rc2_path = os.path.join(wallets, "pqenc_rc2", "wallet.dat")
+        conn = sqlite3.connect(rc2_path)
+        assert_equal(conn.execute("DELETE FROM main WHERE key = ?", (db_key("pqkeyshash"),)).rowcount, 1)
+        conn.commit()
+        conn.close()
+        node.loadwallet("pqenc_rc2")
+        rc2 = node.get_wallet_rpc("pqenc_rc2")
+        assert_equal(rc2.getnewaddress(), expected)
+        self.log.info("...and records the commitment when it is unlocked")
+        with node.assert_debug_log(expected_msgs=["Recorded the commitment to the post-quantum keys"]):
+            rc2.walletpassphrase("pass", 600)
+        rc2.walletlock()
+        node.unloadwallet("pqenc_rc2")
+        conn = sqlite3.connect(rc2_path)
+        assert conn.execute("SELECT value FROM main WHERE key = ?", (db_key("pqkeyshash"),)).fetchone() is not None
+        conn.close()
 
     def wallets_without_private_keys(self, node, pq):
         self.log.info("A wallet without private keys cannot create post-quantum keys")

@@ -656,6 +656,12 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase, bool accept_no_key
                 }
                 mweb_wallet->UpgradeCoins();
 
+                // BTCOIL-PQ-001: a wallet of the rc2 test build has no commitment to its post-quantum keys; check
+                // the keys with the secret now and record it (TopUp does both).
+                if (PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan(); pq && pq->NeedsKeysHash()) {
+                    if (pq->TopUp()) WalletLogPrintf("Recorded the commitment to the post-quantum keys of this wallet.\n");
+                }
+
                 return true;
             }
         }
