@@ -120,9 +120,13 @@ class PQEdgeTest(BitcoinOilTestFramework):
         to_pq = node.sendrawtransaction(self.spend(node, utxos[1], pq))
         mining = node.getnewaddress()
         assert mining.startswith(P2MR_PREFIX)
+        # A parent confirmed in the last block before Phase A; its child waits in the mempool.
+        parent_hex = self.spend(node, utxos[2], pq)
         with node.assert_debug_log(expected_msgs=["Post-quantum stage boundary at height 305", "(no script verified)"]):
-            self.generateblock(node, mining, [], sync_fun=self.no_op)  # 304, empty: the next block is Phase A
+            parent = self.generateblock(node, mining, [parent_hex], sync_fun=self.no_op)["hash"]  # 304: the next block is Phase A
+        parent = node.getblock(parent)["tx"][1]
         assert_equal(node.getrawmempool(), [to_pq])
+        child = node.sendrawtransaction(self.spend(node, {"txid": parent, "vout": 0, "amount": utxos[2]["amount"] - RAW_FEE}, pq))
         assert_raises_rpc_error(-26, "pq-output-not-p2mr", node.sendrawtransaction, to_legacy_hex)
         self.log.info("The wallet abandons it, so that its coin is available again")
         node.syncwithvalidationinterfacequeue()
@@ -131,6 +135,8 @@ class PQEdgeTest(BitcoinOilTestFramework):
         assert any(u["txid"] == utxos[0]["txid"] and u["vout"] == utxos[0]["vout"] for u in node.listunspent())
         self.log.info("Reorganised below Phase A, the transaction is valid again")
         node.invalidateblock(node.getblockhash(PHASE_A - 1))
+        self.log.info("...and the child of a transaction of the disconnected block stays in the mempool with its parent")
+        assert_equal(sorted(node.getrawmempool()), sorted([to_pq, parent, child]))
         assert_equal(node.sendrawtransaction(to_legacy_hex), to_legacy)
         self.mine(node, 1, mining)  # 304'
         assert_equal(node.gettransaction(to_legacy)["confirmations"], 1)

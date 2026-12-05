@@ -517,6 +517,15 @@ protected:
     //! Manages the UTXO set, which is a reflection of the contents of `m_chain`.
     std::unique_ptr<CoinsViews> m_coins_views;
 
+    //! BTCOIL-PQ-001: a post-quantum stage boundary was crossed while blocks were disconnected. The mempool
+    //! is checked against the rules of the next block in MaybeUpdateMempoolForReorg, once the disconnected
+    //! transactions are back: checked earlier, a mempool child of a transaction of a disconnected block
+    //! finds no parent and is evicted. m_pq_purge_scripts: PQHeight or the switch-off was connected on the
+    //! way (see PurgeMempoolAtPQBoundary); m_pq_purge_boundary: the last boundary crossed, for the log.
+    bool m_pq_purge_pending GUARDED_BY(::cs_main){false};
+    bool m_pq_purge_scripts GUARDED_BY(::cs_main){false};
+    int m_pq_purge_boundary GUARDED_BY(::cs_main){0};
+
     //! This toggle exists for use when doing background validation for UTXO
     //! snapshots.
     //!

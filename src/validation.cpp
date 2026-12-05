@@ -498,6 +498,8 @@ static void PurgeMempoolAtPQBoundary(CTxMemPool& pool, const CCoinsViewCache& co
               script_flags ? "scripts of P2MR spends verified" : "no script verified");
 }
 
+static unsigned int PQNextBlockScriptFlags(const CBlockIndex& tip, const ChainstateManager& chainman);
+
 static void LimitMempoolSize(CTxMemPool& pool, CCoinsViewCache& coins_cache)
     EXCLUSIVE_LOCKS_REQUIRED(::cs_main, pool.cs)
 {
@@ -706,6 +708,14 @@ void Chainstate::MaybeUpdateMempoolForReorg(
 
     // We also need to remove any now-immature transactions
     m_mempool->removeForReorg(m_chain, filter_final_and_mature);
+    // BTCOIL-PQ-001: a stage boundary was crossed; the disconnected transactions are back (or gone with their
+    // descendants), so every mempool transaction finds its parents. Check them against the next block.
+    if (m_pq_purge_pending && m_chain.Tip()) {
+        const std::optional<unsigned int> script_flags{m_pq_purge_scripts ? std::optional{PQNextBlockScriptFlags(*m_chain.Tip(), m_chainman)} : std::nullopt};
+        PurgeMempoolAtPQBoundary(*m_mempool, CoinsTip(), m_pq_purge_boundary, m_chain.Height() + 1, script_flags, m_chainman.GetParams().GetConsensus());
+    }
+    m_pq_purge_pending = false;
+    m_pq_purge_scripts = false;
     // Re-limit mempool size, in case we added any transactions
     LimitMempoolSize(*m_mempool, this->CoinsTip());
 }
@@ -3439,11 +3449,11 @@ bool Chainstate::DisconnectTip(BlockValidationState& state, DisconnectedBlockTra
 
     // BTCOIL-PQ-001: the next block is now pindexDelete's height; before the disconnect it was one higher.
     // If that higher height starts a stage, the mempool was filled under rules that no longer apply
-    // (for example payments to P2MR, which are anyone-can-spend below PQHeight): remove what they allowed.
-    if (m_mempool) {
-        const Consensus::Params& pq_params{m_chainman.GetParams().GetConsensus()};
-        PurgeMempoolAtPQBoundary(*m_mempool, CoinsTip(), pindexDelete->nHeight + 1, pindexDelete->nHeight,
-                                 /*script_flags=*/std::nullopt, pq_params);
+    // (for example payments to P2MR, which are anyone-can-spend below PQHeight): what they allowed is
+    // removed in MaybeUpdateMempoolForReorg, after the transactions of the disconnected blocks are back.
+    if (m_mempool && m_chainman.GetParams().GetConsensus().IsPQBoundary(pindexDelete->nHeight + 1)) {
+        m_pq_purge_pending = true;
+        m_pq_purge_boundary = pindexDelete->nHeight + 1;
     }
 
     UpdateTip(pindexDelete->pprev);
@@ -3580,11 +3590,22 @@ bool Chainstate::ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew,
         // BTCOIL-PQ-001: the next block starts a post-quantum stage, so transactions accepted under the
         // old rules may be invalid in it. Remove those (and their descendants) rather than let a miner
         // build an invalid block; keep the rest.
+        // In a reorganisation (blocks were disconnected), the check waits for MaybeUpdateMempoolForReorg: the
+        // transactions of the disconnected blocks are not back in the mempool yet, and their mempool children
+        // would be evicted for lack of a parent.
         const Consensus::Params& pq_params{m_chainman.GetParams().GetConsensus()};
         const int next_height{pindexNew->nHeight + 1};
-        const bool new_script_rule{next_height == pq_params.PQHeight || next_height == pq_params.PQECOffHeight};
-        PurgeMempoolAtPQBoundary(*m_mempool, CoinsTip(), next_height, next_height,
-                                 new_script_rule ? std::optional{PQNextBlockScriptFlags(*pindexNew, m_chainman)} : std::nullopt, pq_params);
+        if (pq_params.IsPQBoundary(next_height)) {
+            const bool new_script_rule{next_height == pq_params.PQHeight || next_height == pq_params.PQECOffHeight};
+            if (m_pq_purge_pending || !disconnectpool.queuedTx.empty()) {
+                m_pq_purge_pending = true;
+                m_pq_purge_scripts |= new_script_rule;
+                m_pq_purge_boundary = next_height;
+            } else {
+                PurgeMempoolAtPQBoundary(*m_mempool, CoinsTip(), next_height, next_height,
+                                         new_script_rule ? std::optional{PQNextBlockScriptFlags(*pindexNew, m_chainman)} : std::nullopt, pq_params);
+            }
+        }
     }
     // Update m_chain & related variables.
     m_chain.SetTip(*pindexNew);
