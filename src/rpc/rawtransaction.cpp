@@ -2233,10 +2233,14 @@ static RPCHelpMan analyzepsbt()
         const int next_height{WITH_LOCK(cs_main, return chainman.ActiveChain().Height()) + 1};
         if (chainman.GetConsensus().IsPQECOff(next_height)) {
             if (const auto problem{PSBTInvalidAfterECOff(psbtx)}) {
+                // Checked whatever the next role: a finalized PSBT without UTXO information answers "updater", and
+                // its final witness alone may already show that it is frozen. An error leaves no role to go on with
+                // (next: creator, as for the other invalid PSBTs).
                 if (problem->kind == PSBTECOffProblem::INVALID) {
                     psbta.SetInvalid(problem->message);
-                } else if (psbta.next > PSBTRole::UPDATER) {
-                    psbta.next = PSBTRole::UPDATER;
+                } else {
+                    const PSBTRole cap{problem->kind == PSBTECOffProblem::UNKNOWN_UTXO ? PSBTRole::UPDATER : PSBTRole::FINALIZER};
+                    if (psbta.next > cap) psbta.next = cap;
                 }
             }
         }

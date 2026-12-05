@@ -973,22 +973,21 @@ std::optional<PSBTECOffProblem> PSBTInvalidAfterECOff(const PartiallySignedTrans
         const PSBTInput& input{psbtx.inputs[i]};
         if (input.IsMWEB()) continue;
         CTxOut utxo;
-        if (!input.GetUTXO(utxo)) {
-            if (!unknown) unknown = PSBTECOffProblem{PSBTECOffProblem::UNKNOWN_UTXO, strprintf("Input %u has no UTXO information: whether it can be spent after the post-quantum switch-off is unknown", i)};
-            continue;
-        }
-        if (!utxo.scriptPubKey.IsPayToMerkleRoot()) {
-            return PSBTECOffProblem{PSBTECOffProblem::INVALID, strprintf("The transaction spends a classical (non-P2MR) output (input %u): classical outputs are frozen from the post-quantum switch-off", i)};
-        }
-        // A finalized P2MR spend must use a post-quantum signature leaf below a tree of depth 1 or more: a script
-        // leaf (tapscript 0xc0) or a depth-0 tree fails with SCRIPT_ERR_PQ_REQUIRED from the switch-off (see
-        // VerifyWitnessProgram). Unfinalized inputs are not judged here.
-        if (input.final_script_witness.IsNull()) continue;
-        std::vector<std::vector<unsigned char>> stack{input.final_script_witness.stack};
-        if (stack.size() >= 3 && !stack.back().empty() && stack.back()[0] == ANNEX_TAG) stack.pop_back();
-        const bool pq_leaf{stack.size() >= 2 && stack.back().size() > P2MR_CONTROL_BASE_SIZE && (stack.back()[0] & TAPROOT_LEAF_MASK) == P2MR_LEAF_PQ};
-        if (!pq_leaf) {
-            return PSBTECOffProblem{PSBTECOffProblem::INVALID, strprintf("Input %u spends a P2MR output through a script leaf that is not a post-quantum signature: invalid from the post-quantum switch-off", i)};
+        const bool have_utxo{input.GetUTXO(utxo)};
+        switch (ClassifySpendAfterECOff(have_utxo ? &utxo.scriptPubKey : nullptr, input.final_script_sig, input.final_script_witness)) {
+        case PQSpendAfterECOff::VALID:
+            break;
+        case PQSpendAfterECOff::FROZEN:
+            if (have_utxo && !utxo.scriptPubKey.IsPayToMerkleRoot()) {
+                return PSBTECOffProblem{PSBTECOffProblem::INVALID, strprintf("The transaction spends a classical (non-P2MR) output (input %u): classical outputs are frozen from the post-quantum switch-off", i)};
+            }
+            return PSBTECOffProblem{PSBTECOffProblem::INVALID, strprintf("Input %u does not spend a P2MR output through a post-quantum signature leaf below the root (a script leaf, a depth-0 tree or another witness): invalid from the post-quantum switch-off", i)};
+        case PQSpendAfterECOff::UNKNOWN:
+            if (!unknown) {
+                unknown = have_utxo ? PSBTECOffProblem{PSBTECOffProblem::UNKNOWN_FINAL, strprintf("Input %u is not finalized: whether it can be spent after the post-quantum switch-off is unknown", i)}
+                                    : PSBTECOffProblem{PSBTECOffProblem::UNKNOWN_UTXO, strprintf("Input %u has no UTXO information: whether it can be spent after the post-quantum switch-off is unknown", i)};
+            }
+            break;
         }
     }
     return unknown;

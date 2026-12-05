@@ -2068,10 +2068,26 @@ void CWallet::AbandonTransactionsInvalidAfterPQStage(bool at_load)
         if (at_load && chain().isInMempool(hash)) continue;
         bool bad{CheckPQOutputRules(CMutableTransaction{*wtx.tx}).has_value()};
         if (!bad && ec_off) {
+            // Each input with the shared classifier (as for PSBTs). A parent the wallet does not have is looked
+            // up through the node (UTXO set and mempool); an input whose spent output stays unknown, and whose
+            // witness does not settle it, is left alone.
+            std::map<AnyOutputID, AnyCoin> coins;
             for (const CTxIn& txin : wtx.tx->vin) {
                 const auto prev = mapWallet.find(txin.prevout.hash);
-                if (prev == mapWallet.end() || txin.prevout.n >= prev->second.tx->vout.size()) continue;
-                if (!prev->second.tx->vout[txin.prevout.n].scriptPubKey.IsPayToMerkleRoot()) bad = true;
+                if (prev == mapWallet.end()) coins[txin.prevout];
+            }
+            if (!coins.empty()) chain().findCoins(coins);
+            for (const CTxIn& txin : wtx.tx->vin) {
+                const CScript* spent{nullptr};
+                if (const auto prev = mapWallet.find(txin.prevout.hash); prev != mapWallet.end()) {
+                    if (txin.prevout.n < prev->second.tx->vout.size()) spent = &prev->second.tx->vout[txin.prevout.n].scriptPubKey;
+                } else if (const auto coin = coins.find(txin.prevout); coin != coins.end() && !coin->second.IsMWEB() && !coin->second.IsNull()) {
+                    spent = &coin->second.ToBTC().out.scriptPubKey;
+                }
+                if (ClassifySpendAfterECOff(spent, txin.scriptSig, txin.scriptWitness) == PQSpendAfterECOff::FROZEN) {
+                    bad = true;
+                    break;
+                }
             }
         }
         if (bad) invalid.push_back(hash);

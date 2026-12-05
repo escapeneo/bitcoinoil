@@ -18,7 +18,7 @@ import sqlite3
 import struct
 
 from test_framework.messages import COIN, COutPoint, CTransaction, CTxIn, CTxInWitness, CTxOut, ser_string_vector
-from test_framework.psbt import PSBT, PSBT_IN_FINAL_SCRIPTWITNESS, PSBT_IN_NON_WITNESS_UTXO, PSBT_IN_WITNESS_UTXO
+from test_framework.psbt import PSBT, PSBT_IN_FINAL_SCRIPTSIG, PSBT_IN_FINAL_SCRIPTWITNESS, PSBT_IN_NON_WITNESS_UTXO, PSBT_IN_WITNESS_UTXO
 from test_framework.segwit_addr import encode_segwit_address
 from test_framework.test_framework import BitcoinOilTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
@@ -169,6 +169,7 @@ class PQEdgeTest(BitcoinOilTestFramework):
         tapleaf_spk = bytes.fromhex("5220") + root
         tapleaf_fund = node.sendtoaddress(encode_segwit_address("rbtco", 2, root), 1)
         tapleaf_fund2 = node.sendtoaddress(encode_segwit_address("rbtco", 2, root), 1)  # for the PSBT check below
+        tapleaf_fund3 = node.sendtoaddress(encode_segwit_address("rbtco", 2, root), 1)  # for the auto-abandon check
         self.mine(node, EC_OFF - 2 - node.getblockcount(), mining)  # 310
         fund_vout = [o["n"] for o in node.getrawtransaction(tapleaf_fund, True)["vout"] if o["scriptPubKey"]["hex"] == tapleaf_spk.hex()][0]
         tx = CTransaction()
@@ -179,6 +180,21 @@ class PQEdgeTest(BitcoinOilTestFramework):
         tx.rehash()
         tapleaf_spend_hex = tx.serialize().hex()
         tapleaf_spend = node.sendrawtransaction(tapleaf_spend_hex)
+        # A wallet that receives a script-leaf spend whose parent it does not have: auto-abandon must judge the
+        # input through the node (findCoins) and the shared classifier.
+        node.createwallet("leafrx")
+        leafrx = node.get_wallet_rpc("leafrx")
+        leafrx_addr = leafrx.getnewaddress()
+        fund3_vout = [o["n"] for o in node.getrawtransaction(tapleaf_fund3, True)["vout"] if o["scriptPubKey"]["hex"] == tapleaf_spk.hex()][0]
+        tx3 = CTransaction()
+        tx3.vin = [CTxIn(COutPoint(int(tapleaf_fund3, 16), fund3_vout))]
+        tx3.vout = [CTxOut(int(Decimal("0.999") * COIN), bytes.fromhex(leafrx.getaddressinfo(leafrx_addr)["scriptPubKey"]))]
+        tx3.wit.vtxinwit = [CTxInWitness()]
+        tx3.wit.vtxinwit[0].scriptWitness.stack = [leaf_script, bytes([0xc1]) + sibling]
+        tx3.rehash()
+        leafrx_tx = node.sendrawtransaction(tx3.serialize().hex())
+        assert_equal(leafrx.gettransaction(leafrx_tx)["confirmations"], 0)
+        node.unloadwallet("leafrx")
         utxos = [u for u in node.listunspent() if not self.is_p2mr(node, u["txid"], u["vout"]) and u["spendable"]]
         migrate_hex = self.spend(node, utxos[0], pq)
         migrate = node.sendrawtransaction(migrate_hex)
@@ -195,6 +211,10 @@ class PQEdgeTest(BitcoinOilTestFramework):
         assert self.abandoned(node, migrate)  # a classical spend: its coin is frozen, but no longer marked spent
         assert not self.abandoned(node, pq_spend)
         assert any(u["txid"] == utxos[0]["txid"] and u["vout"] == utxos[0]["vout"] for u in node.listunspent())
+        self.log.info("A wallet without the parent abandons a received script-leaf spend")
+        with node.assert_debug_log(expected_msgs=[f"Transaction {leafrx_tx} can no longer confirm under the post-quantum rules"]):
+            node.loadwallet("leafrx")
+        node.unloadwallet("leafrx")
         self.log.info("Templates are still valid after the switch-off (getblocktemplate, createauxblock)")
         node.getblocktemplate({"rules": ["segwit", "mweb"]})
         node.createauxblock(mining)
@@ -255,7 +275,21 @@ class PQEdgeTest(BitcoinOilTestFramework):
         processed_stripped = other.walletprocesspsbt(stripped)
         assert_equal(processed_stripped["complete"], False)
         assert_equal(node.finalizepsbt(stripped)["complete"], False)
-        assert node.analyzepsbt(stripped)["next"] in ("creator", "updater")
+        analysis = node.analyzepsbt(stripped)
+        assert_equal(analysis["next"], "updater")
+        assert "error" not in analysis
+        self.log.info("...and a finalized classical PSBT without UTXO information shows the error, not 'updater'")
+        frozen_psbt = PSBT.from_base64(node.get_wallet_rpc(self.default_wallet_name).walletprocesspsbt(node.createpsbt([{"txid": frozen["txid"], "vout": frozen["vout"]}], [{pq: frozen["amount"] - RAW_FEE}]))["psbt"])
+        assert PSBT_IN_FINAL_SCRIPTWITNESS in frozen_psbt.i[0].map or PSBT_IN_FINAL_SCRIPTSIG in frozen_psbt.i[0].map
+        for m in frozen_psbt.i:
+            m.map.pop(PSBT_IN_WITNESS_UTXO, None)
+            m.map.pop(PSBT_IN_NON_WITNESS_UTXO, None)
+        frozen_b64 = frozen_psbt.to_base64()
+        analysis = node.analyzepsbt(frozen_b64)
+        assert_equal(analysis["next"], "creator")
+        assert "post-quantum switch-off" in analysis["error"]
+        assert_equal(node.finalizepsbt(frozen_b64)["complete"], False)
+        assert_equal(other.walletprocesspsbt(frozen_b64)["complete"], False)
         self.log.info("...nor one that spends P2MR through a script leaf (finalized before the switch-off)")
         fund_vout2 = [o["n"] for o in node.getrawtransaction(tapleaf_fund2, True)["vout"] if o["scriptPubKey"]["hex"] == tapleaf_spk.hex()][0]
         leaf_psbt = PSBT.from_base64(node.createpsbt([{"txid": tapleaf_fund2, "vout": fund_vout2}], [{pq: Decimal("0.999")}]))
