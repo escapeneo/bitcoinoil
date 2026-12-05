@@ -225,6 +225,9 @@ are removed.
   classical address of the same wallet instead (the classical fallback), and
   the node log says so. From Phase A a classical payout is invalid, so
   `getauxblock` fails with instructions until the wallet has post-quantum keys.
+  The fallback is only for a locked wallet: an unencrypted or unlocked wallet
+  without post-quantum keys gets them from the first `getauxblock` from
+  PQHeight and pays P2MR addresses.
   A found block is always submitted, whatever address it pays. No wallet lock
   is held while a block is built or submitted.
   `getauxblock` keeps its payout address until the coinbase of a connected

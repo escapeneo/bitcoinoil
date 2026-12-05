@@ -173,6 +173,18 @@ class PQMiningTest(BitcoinOilTestFramework):
         node.invalidateblock(node.getblockhash(PQ_HEIGHT - 1))  # the next block is below PQHeight again
         assert_equal(self.mine_getauxblock(pool), "witness_v0_keyhash")
 
+        self.log.info("An unencrypted wallet without post-quantum keys gets them from getauxblock at PQHeight and pays P2MR")
+        node.createwallet(wallet_name="pool_plain")
+        plain = node.get_wallet_rpc("pool_plain")
+        assert_equal(plain.getwalletinfo()["pq_keys"], False)
+        assert_equal(node.getblockcount(), PQ_HEIGHT - 1)
+        with node.assert_debug_log(["Created post-quantum (P2MR) keys"], unexpected_msgs=["pays a classical address of this wallet"]):
+            assert_equal(self.mine_getauxblock(plain), "witness_v2_p2mr")
+        assert_equal(plain.getwalletinfo()["pq_keys"], True)
+        assert plain.getaddressinfo(payout_address())["ismine"]
+        node.invalidateblock(node.getbestblockhash())  # back below PQHeight for the locked wallet below
+        assert_equal(node.getblockcount(), PQ_HEIGHT - 1)
+
         self.log.info("From PQHeight until Phase A a locked wallet without post-quantum keys pays classical keys")
         assert_equal(node.getblockcount(), PQ_HEIGHT - 1)
         assert_equal(pool2.getwalletinfo()["pq_keys"], False)

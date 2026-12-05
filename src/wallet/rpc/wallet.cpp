@@ -1024,13 +1024,15 @@ static RPCHelpMan getauxblock()
             // From PQHeight until Phase A a classical payout is still valid. A wallet that cannot pay a new
             // post-quantum address now (locked, and its post-quantum keys were never created or none is left
             // derived ahead) pays a classical address of its own instead of failing; from Phase A it fails.
+            // An unlocked wallet always pays a P2MR address: GetNewCoinbaseDestination creates the post-quantum
+            // keys if the wallet has none yet.
             bool classical_fallback{false};
             CScript script_pub_key;
             {
                 LOCK(pwallet->cs_wallet);
                 if (pay_pq && !consensus.IsPQPhaseA(block_height)) {
                     const PQScriptPubKeyMan* pq_man = pwallet->GetPQScriptPubKeyMan();
-                    const bool pq_usable{pq_man && pq_man->IsSetUp() && (pq_man->CanGetAddresses(KeyPurpose::EXTERNAL) || !pwallet->IsLocked())};
+                    const bool pq_usable{!pwallet->IsLocked() || (pq_man && pq_man->IsSetUp() && pq_man->CanGetAddresses(KeyPurpose::EXTERNAL))};
                     classical_fallback = !pq_usable;
                 }
                 auto it = g_getauxblock_destinations.find(pwallet.get());
