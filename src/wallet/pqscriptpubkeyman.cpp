@@ -429,26 +429,63 @@ std::optional<bilingual_str> PQScriptPubKeyMan::ImportSecret(const CKeyingMateri
     // Same secret: move the next indexes forward if the export knew later ones, deriving the keys up to them.
     if (next_receive > MAX_NEXT_INDEX || next_change > MAX_NEXT_INDEX) return _("Error: post-quantum address index out of range.");
     if (const auto error = too_many_keys(m_next[ACCOUNT_RECEIVE], m_next[ACCOUNT_CHANGE])) return error;
-    const uint32_t next[2]{next_receive, next_change};
-    WalletBatch batch(m_storage.GetDatabase());
+    const uint32_t next[2]{std::max(next_receive, m_next[ACCOUNT_RECEIVE]), std::max(next_change, m_next[ACCOUNT_CHANGE])};
+    if (next[ACCOUNT_RECEIVE] == m_next[ACCOUNT_RECEIVE] && next[ACCOUNT_CHANGE] == m_next[ACCOUNT_CHANGE]) {
+        TopUp();
+        return std::nullopt;
+    }
+    std::vector<KeyId> missing;
     for (uint32_t account : {ACCOUNT_RECEIVE, ACCOUNT_CHANGE}) {
-        if (next[account] <= m_next[account]) continue;
-        std::vector<KeyId> missing;
         for (uint32_t index = m_next[account]; index < next[account]; ++index) {
             if (!m_keys.count({account, index})) missing.emplace_back(account, index);
         }
-        std::vector<slhdsa::PublicKey> pubkeys;
-        if (!DerivePubKeys(secret, missing, pubkeys)) return _("Error: could not derive the post-quantum keys.");
-        for (size_t i = 0; i < missing.size(); ++i) {
-            if (!batch.WritePQKey(missing[i].first, missing[i].second, std::vector<unsigned char>(pubkeys[i].begin(), pubkeys[i].end()))) {
-                return _("Error: could not write to the wallet database");
-            }
-            AddKey(missing[i].first, missing[i].second, pubkeys[i]);
-        }
-        if (!batch.WritePQNextIndex(account, next[account])) return _("Error: could not write to the wallet database");
-        m_next[account] = next[account];
     }
-    TopUp(); // re-checks every key that was not handed out and writes the commitment
+    std::vector<slhdsa::PublicKey> pubkeys;
+    if (!DerivePubKeys(secret, missing, pubkeys)) return _("Error: could not derive the post-quantum keys.");
+    // The stored keys the counters move past, the new keys, the counters and the commitment go to disk in one
+    // transaction. The stored keys at or past the current counters are checked against the secret first (they
+    // count as handed out afterwards, and handed-out keys are never checked again).
+    WalletBatch batch(m_storage.GetDatabase());
+    if (!batch.TxnBegin()) return _("Error: could not write to the wallet database");
+    m_unissued_keys_verified = false;
+    if (!VerifyUnissuedKeys(secret, batch)) {
+        batch.TxnAbort();
+        m_unissued_keys_verified = false;
+        return _("Error: could not check the stored post-quantum keys against the secret (see the log).");
+    }
+    bool ok{true};
+    for (size_t i = 0; ok && i < missing.size(); ++i) {
+        ok = batch.WritePQKey(missing[i].first, missing[i].second, std::vector<unsigned char>(pubkeys[i].begin(), pubkeys[i].end()));
+    }
+    for (uint32_t account : {ACCOUNT_RECEIVE, ACCOUNT_CHANGE}) {
+        if (ok && next[account] != m_next[account]) ok = batch.WritePQNextIndex(account, next[account]);
+    }
+    const uint256 old_hash{m_loaded_keys_hash};
+    const bool old_have_hash{m_have_keys_hash}, old_authentic{m_keys_authentic};
+    if (ok) {
+        for (size_t i = 0; i < missing.size(); ++i) AddKey(missing[i].first, missing[i].second, pubkeys[i]);
+        ok = WriteKeysHash(batch);
+    }
+    if (!ok || !batch.TxnCommit()) {
+        if (ok) LogPrintf("ERROR: could not commit the imported post-quantum keys to the wallet database.\n");
+        else batch.TxnAbort();
+        for (const KeyId& id : missing) {
+            if (const auto it{m_keys.find(id)}; it != m_keys.end()) {
+                m_scripts.erase(p2mr::BuildSingleKeyOutput(it->second).script_pubkey);
+                m_keys.erase(it);
+            }
+        }
+        m_loaded_keys_hash = old_hash;
+        m_have_keys_hash = old_have_hash;
+        m_keys_authentic = old_authentic;
+        m_unissued_keys_verified = false; // the repairs (if any) were not written: check again
+        return _("Error: could not write to the wallet database");
+    }
+    for (uint32_t account : {ACCOUNT_RECEIVE, ACCOUNT_CHANGE}) {
+        m_next[account] = next[account];
+        m_reserved[account].erase(m_reserved[account].begin(), m_reserved[account].lower_bound(m_next[account]));
+    }
+    TopUp(); // the lookahead after the new counters, in its own transaction
     return std::nullopt;
 }
 

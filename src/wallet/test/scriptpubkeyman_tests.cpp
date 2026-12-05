@@ -234,5 +234,58 @@ BOOST_AUTO_TEST_CASE(PQUsedAddressesFoundCountsOnlyAddressesFoundInUse)
     BOOST_CHECK_EQUAL(pq->GetUsedAddressesFound(), 1U);
 }
 
+// Importing the wallet's own secret with larger counters checks the stored keys the counters move past (they count
+// as handed out afterwards, and handed-out keys are never checked again): a damaged one is replaced, and the
+// counters, keys and commitment are written together.
+BOOST_AUTO_TEST_CASE(PQImportSameSecretChecksStoredKeys)
+{
+    CWallet wallet(m_node.chain.get(), "", CreateMockWalletDatabase());
+    wallet.m_pq_lookahead = 3;
+    LOCK(wallet.cs_wallet);
+    auto created = wallet.GetOrCreatePQScriptPubKeyMan();
+    BOOST_REQUIRE(created);
+    PQScriptPubKeyMan* pq = *created;
+    CKeyingMaterial secret;
+    slhdsa::PublicKey check;
+    uint32_t next_receive, next_change;
+    BOOST_REQUIRE(pq->ExportSecret(secret, check, next_receive, next_change));
+    const auto script_of = [&](uint32_t index) {
+        slhdsa::SecretKey sk;
+        slhdsa::PublicKey pk;
+        BOOST_REQUIRE(p2mr::DeriveKey(secret, PQScriptPubKeyMan::ACCOUNT_RECEIVE, index, sk, pk));
+        return p2mr::BuildSingleKeyOutput(pk).script_pubkey;
+    };
+
+    // A damaged record of receive key 1 (derived ahead, not handed out), as loaded from a damaged file.
+    std::vector<unsigned char> bogus(slhdsa::PUBLIC_KEY_SIZE, 0x5a);
+    BOOST_REQUIRE(WalletBatch(wallet.GetDatabase()).WritePQKey(PQScriptPubKeyMan::ACCOUNT_RECEIVE, 1, bogus));
+    BOOST_REQUIRE(pq->LoadKey(PQScriptPubKeyMan::ACCOUNT_RECEIVE, 1, bogus));
+    slhdsa::PublicKey bogus_pk;
+    std::copy(bogus.begin(), bogus.end(), bogus_pk.begin());
+    const CScript damaged{p2mr::BuildSingleKeyOutput(bogus_pk).script_pubkey};
+    BOOST_CHECK(pq->IsMine(GenericAddress{damaged}) == ISMINE_SPENDABLE);
+
+    // The export knew a later counter: 1 is now below it.
+    BOOST_CHECK(!pq->ImportSecret(secret, 2, 0));
+    BOOST_CHECK_EQUAL(pq->GetNextIndex(PQScriptPubKeyMan::ACCOUNT_RECEIVE), 2U);
+    BOOST_CHECK(pq->IsMine(GenericAddress{damaged}) == ISMINE_NO);
+    BOOST_CHECK(pq->IsMine(GenericAddress{script_of(1)}) == ISMINE_SPENDABLE);
+    BOOST_CHECK(pq->IsHandedOut(script_of(1)));
+    BOOST_CHECK(!pq->NeedsKeysHash()); // the commitment covers the keys as they are now
+
+    // On disk too: a copy of the database loads the repaired key, the counter and a matching commitment.
+    DatabaseOptions options;
+    CWallet copy(m_node.chain.get(), "", DuplicateMockDatabase(wallet.GetDatabase(), options));
+    copy.m_pq_lookahead = 3;
+    BOOST_REQUIRE(copy.LoadWallet() == DBErrors::LOAD_OK);
+    LOCK(copy.cs_wallet);
+    const PQScriptPubKeyMan* loaded = copy.GetPQScriptPubKeyMan();
+    BOOST_REQUIRE(loaded);
+    BOOST_CHECK_EQUAL(loaded->GetNextIndex(PQScriptPubKeyMan::ACCOUNT_RECEIVE), 2U);
+    BOOST_CHECK(loaded->IsMine(GenericAddress{script_of(1)}) == ISMINE_SPENDABLE);
+    BOOST_CHECK(loaded->IsMine(GenericAddress{damaged}) == ISMINE_NO);
+    BOOST_CHECK(!loaded->NeedsKeysHash());
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace wallet
