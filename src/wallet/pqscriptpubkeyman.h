@@ -133,12 +133,12 @@ public:
     void MarkRescanPending(const std::string& reason);
     //! If the flag is pending, record it with `height` (the lowest recorded height is kept).
     void RecordRescanIfPending(int height);
-    //! Called when a rescan starts with the wallet unlocked (it can derive keys as it goes): clears the pending
-    //! flag and returns a token for FinishRescan.
+    //! Called when a rescan starts with the wallet unlocked (it can derive keys as it goes): returns a token for
+    //! FinishRescan. A pending flag is left as it is: the rescan may turn out partial.
     uint64_t StartRescan();
     //! Called when a rescan that started unlocked completed successfully, with no stop height, from at or below
-    //! PQHeight, and with the wallet unlocked at the end (the caller checks these): the record is erased if nothing
-    //! was flagged during the scan.
+    //! PQHeight, and with the wallet unlocked at the end (the caller checks these): the pending flag and the record
+    //! are cleared if nothing was flagged during the scan.
     void FinishRescan(int start_height, uint64_t token);
     void LoadRescanFrom(int from_height);
     std::vector<WalletDestination> MarkUnusedAddresses(const GenericAddress& script) override;

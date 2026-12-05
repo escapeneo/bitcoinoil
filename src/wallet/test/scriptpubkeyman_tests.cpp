@@ -287,5 +287,44 @@ BOOST_AUTO_TEST_CASE(PQImportSameSecretChecksStoredKeys)
     BOOST_CHECK(!loaded->NeedsKeysHash());
 }
 
+// A need for a rescan that is pending (not recorded yet) survives a rescan that cannot resolve it (one with a stop
+// height, or starting past PQHeight: FinishRescan is not called), and is cleared only by one that can.
+BOOST_AUTO_TEST_CASE(PQPendingRescanSurvivesPartialRescan)
+{
+    CWallet wallet(m_node.chain.get(), "", CreateMockWalletDatabase());
+    wallet.m_pq_lookahead = 1;
+    LOCK(wallet.cs_wallet);
+    auto created = wallet.GetOrCreatePQScriptPubKeyMan();
+    BOOST_REQUIRE(created);
+    PQScriptPubKeyMan* pq = *created;
+    BOOST_CHECK(!pq->RescanNeeded());
+    pq->MarkRescanPending("test.");
+    BOOST_CHECK(pq->RescanNeeded());
+
+    // A partial rescan: started, never finished.
+    pq->StartRescan();
+    BOOST_CHECK(pq->RescanNeeded());
+
+    // Flagged again during a full rescan: still needed.
+    uint64_t token{pq->StartRescan()};
+    pq->MarkRescanPending("test again.");
+    pq->FinishRescan(0, token);
+    BOOST_CHECK(pq->RescanNeeded());
+
+    // The pending need is recorded at the next block; a full rescan clears both.
+    pq->RecordRescanIfPending(150);
+    BOOST_CHECK(pq->RescanFrom() == 150);
+    token = pq->StartRescan();
+    pq->FinishRescan(0, token);
+    BOOST_CHECK(!pq->RescanNeeded());
+    BOOST_CHECK(!pq->RescanFrom());
+
+    // Pending only (not recorded): a full rescan clears it too.
+    pq->MarkRescanPending("test.");
+    token = pq->StartRescan();
+    pq->FinishRescan(0, token);
+    BOOST_CHECK(!pq->RescanNeeded());
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace wallet

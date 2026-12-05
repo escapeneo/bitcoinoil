@@ -363,17 +363,21 @@ void PQScriptPubKeyMan::RecordRescanIfPending(int height)
 uint64_t PQScriptPubKeyMan::StartRescan()
 {
     LOCK(cs_pq);
-    m_rescan_needed = false;
+    // A pending need stays pending (it is recorded at the next block at or past PQHeight, as always): only a
+    // rescan that FinishRescan accepts resolves it, and this one may stop early or start too late.
     return m_rescan_epoch;
 }
 
 void PQScriptPubKeyMan::FinishRescan(int start_height, uint64_t token)
 {
     LOCK(cs_pq);
-    if (token != m_rescan_epoch || m_rescan_needed || !m_rescan_from) return;
-    if (!WalletBatch(m_storage.GetDatabase()).ErasePQRescan()) return;
-    LogPrintf("Post-quantum keys: the rescan from block %d covers the recorded need for a rescan from block %d.\n", start_height, *m_rescan_from);
-    m_rescan_from.reset();
+    if (token != m_rescan_epoch) return; // flagged again during the scan
+    if (m_rescan_from) {
+        if (!WalletBatch(m_storage.GetDatabase()).ErasePQRescan()) return;
+        LogPrintf("Post-quantum keys: the rescan from block %d covers the recorded need for a rescan from block %d.\n", start_height, *m_rescan_from);
+        m_rescan_from.reset();
+    }
+    m_rescan_needed = false;
 }
 
 void PQScriptPubKeyMan::LoadRescanFrom(int from_height)
