@@ -1343,6 +1343,19 @@ static void SoftForkDescPushBack(const CBlockIndex* blockindex, UniValue& softfo
     softforks.pushKV(DeploymentName(dep), rv);
 }
 
+/** BTCOIL-PQ-001: a post-quantum stage, reported like a buried deployment. Nothing is reported while the stage
+ *  has no height, so the output of a network without a scheduled upgrade is unchanged. */
+static void PQStageDescPushBack(const CBlockIndex* blockindex, UniValue& softforks, const std::string& name, int height)
+{
+    if (height == std::numeric_limits<int>::max()) return;
+    UniValue rv(UniValue::VOBJ);
+    rv.pushKV("type", "buried");
+    // Same meaning as for the other buried deployments: active when the next block is under the rule.
+    rv.pushKV("active", (blockindex == nullptr ? 0 : int64_t{blockindex->nHeight} + 1) >= height);
+    rv.pushKV("height", height);
+    softforks.pushKV(name, rv);
+}
+
 static void SoftForkDescPushBack(const CBlockIndex* blockindex, UniValue& softforks, const ChainstateManager& chainman, Consensus::DeploymentPos id)
 {
     // For BIP9 deployments.
@@ -1557,6 +1570,14 @@ UniValue DeploymentInfo(const CBlockIndex* blockindex, const ChainstateManager& 
     SoftForkDescPushBack(blockindex, softforks, chainman, Consensus::DEPLOYMENT_TESTDUMMY);
     SoftForkDescPushBack(blockindex, softforks, chainman, Consensus::DEPLOYMENT_TAPROOT);
     SoftForkDescPushBack(blockindex, softforks, chainman, Consensus::DEPLOYMENT_MWEB);
+    // Post-quantum stages (only once PQHeight is set): P2MR validated and MWEB paused, every new output
+    // P2MR (Phase A), classical signatures switched off.
+    const Consensus::Params& consensus{chainman.GetConsensus()};
+    if (consensus.PQHeight != std::numeric_limits<int>::max()) {
+        PQStageDescPushBack(blockindex, softforks, "pq", consensus.PQHeight);
+        PQStageDescPushBack(blockindex, softforks, "pq_phase_a", consensus.PQPhaseAHeight);
+        PQStageDescPushBack(blockindex, softforks, "pq_ec_off", consensus.PQECOffHeight);
+    }
     return softforks;
 }
 } // anon namespace

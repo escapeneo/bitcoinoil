@@ -70,6 +70,11 @@ class PQEdgeTest(BitcoinOilTestFramework):
         node = self.nodes[0]
         legacy = node.getnewaddress()
         self.mine(node, PQ_HEIGHT - 2, legacy)  # 298
+        self.log.info("getdeploymentinfo reports the three post-quantum stages like buried deployments")
+        deployments = node.getdeploymentinfo()["deployments"]
+        assert_equal(deployments["pq"], {"type": "buried", "active": False, "height": PQ_HEIGHT})
+        assert_equal(deployments["pq_phase_a"], {"type": "buried", "active": False, "height": PHASE_A})
+        assert_equal(deployments["pq_ec_off"], {"type": "buried", "active": False, "height": EC_OFF})
         self.log.info("Guard window below PQHeight: no block may create a P2MR output")
         foreign_p2mr = encode_segwit_address("rbtco", 2, b"\x09" * 32)
         coin = node.listunspent()[0]
@@ -202,6 +207,15 @@ class PQEdgeTest(BitcoinOilTestFramework):
         assert_equal(node.gettransaction(migrate)["confirmations"], 1)
         self.mine(node, 2, mining)  # 312, 313
         assert_equal(node.getblockcount(), EC_OFF + 1)
+        self.log.info("getdeploymentinfo: all three stages active; an earlier block gives its own view")
+        deployments = node.getdeploymentinfo()["deployments"]
+        assert_equal(deployments["pq"], {"type": "buried", "active": True, "height": PQ_HEIGHT})
+        assert_equal(deployments["pq_phase_a"], {"type": "buried", "active": True, "height": PHASE_A})
+        assert_equal(deployments["pq_ec_off"], {"type": "buried", "active": True, "height": EC_OFF})
+        at = node.getdeploymentinfo(node.getblockhash(PQ_HEIGHT - 1))["deployments"]  # next block is PQHeight
+        assert_equal((at["pq"]["active"], at["pq_phase_a"]["active"], at["pq_ec_off"]["active"]), (True, False, False))
+        at = node.getdeploymentinfo(node.getblockhash(EC_OFF - 2))["deployments"]
+        assert_equal((at["pq"]["active"], at["pq_phase_a"]["active"], at["pq_ec_off"]["active"]), (True, True, False))
         self.log.info("P2MR coins are spent normally after all of it")
         final = node.sendtoaddress(pq, 1)
         self.mine(node, 1, mining)
