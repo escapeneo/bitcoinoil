@@ -59,11 +59,6 @@ static uint8_t parsePriorityLevel(const std::string& str) {
 
 int main(int argc, char** argv)
 {
-    /* FIXME: Re-enable benchmarking after it has been fixed for auxpow.
-       See https://github.com/namecoin/namecoin-core/issues/273.  */
-    fprintf(stderr, "bench_bitcoin is disabled in Namecoin/Auxpow\n");
-    return EXIT_SUCCESS;
-
     ArgsManager argsman;
     SetupBenchArgs(argsman);
     SHA256AutoDetect();
@@ -71,6 +66,14 @@ int main(int argc, char** argv)
     if (!argsman.ParseParameters(argc, argv, error)) {
         tfm::format(std::cerr, "Error parsing command line arguments: %s\n", error);
         return EXIT_FAILURE;
+    }
+
+    /* FIXME: Re-enable the full suite after it has been fixed for auxpow.
+       See https://github.com/namecoin/namecoin-core/issues/273.
+       BitcoinOil: benchmarks chosen with -filter still run, e.g. -filter='SLHDSA.*|P2MR.*'. */
+    if (!argsman.IsArgSet("-filter") && !HelpRequested(argsman)) {
+        fprintf(stderr, "bench_bitcoinoil: the full suite is disabled for auxpow; select benchmarks with -filter\n");
+        return EXIT_SUCCESS;
     }
 
     if (HelpRequested(argsman)) {
