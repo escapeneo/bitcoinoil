@@ -15,6 +15,7 @@
 #include <policy/feerate.h>
 #include <primitives/transaction.h>
 #include <script/interpreter.h>
+#include <script/p2mr.h>
 #include <script/script.h>
 #include <script/standard.h>
 #include <serialize.h>
@@ -52,7 +53,12 @@ CAmount GetDustThreshold(const CTxOut& txout, const CFeeRate& dustRelayFeeIn)
     // satisfaction is lower (a single BIP340 signature) but this computation was
     // kept to not further reduce the dust level.
     // See discussion in https://github.com/bitcoinoil/bitcoinoil/pull/22779 for details.
-    if (txout.scriptPubKey.IsWitnessProgram(witnessversion, witnessprogram)) {
+    if (txout.scriptPubKey.IsPayToMerkleRoot()) {
+        // BTCOIL-PQ-001: a P2MR output is spent with an SLH-DSA signature, so the input is far larger than
+        // a P2WPKH one: outpoint, empty scriptSig, sequence, and the witness with the 75% discount (about
+        // 2023 vbytes). Policy only: an output below this costs more in fees to spend than it is worth.
+        nSize += 32 + 4 + 1 + 4 + (p2mr::SINGLE_KEY_WITNESS_SIZE + WITNESS_SCALE_FACTOR - 1) / WITNESS_SCALE_FACTOR;
+    } else if (txout.scriptPubKey.IsWitnessProgram(witnessversion, witnessprogram)) {
         // sum the sizes of the parts of a transaction input
         // with 75% segwit discount applied to the script size.
         nSize += (32 + 4 + 1 + (107 / WITNESS_SCALE_FACTOR) + 4);
@@ -215,6 +221,11 @@ bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
 
         std::vector<std::vector<unsigned char> > vSolutions;
         TxoutType whichType = Solver(prev.scriptPubKey, vSolutions);
+        if (prev.scriptPubKey.IsPayToMerkleRoot()) {
+            // BTCOIL-PQ-001: P2MR (witness v2) spends are standard. Before activation the script
+            // interpreter still rejects them through DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM.
+            continue;
+        }
         if (whichType == TxoutType::NONSTANDARD || whichType == TxoutType::WITNESS_UNKNOWN) {
             // WITNESS_UNKNOWN failures are typically also caught with a policy
             // flag in the script interpreter, but it can be helpful to catch
@@ -316,6 +327,26 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
             } else {
                 // 0 stack elements; this is already invalid by consensus rules
                 return false;
+            }
+        }
+
+        // BTCOIL-PQ-001: policy limits for P2MR spends (native witness v2, BIP 360), mirroring Taproot:
+        // - no annexes
+        // - no depth-0 trees (anyone-can-spend by consensus, reserved for future soft forks)
+        // - MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE for the stack of a tapscript leaf
+        // The post-quantum leaf needs no limit: consensus fixes its witness to one signature of exact size.
+        // Unknown leaf versions are rejected by SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION.
+        if (witnessversion == P2MR_WITNESS_VERSION && witnessprogram.size() == WITNESS_V2_P2MR_SIZE && !p2sh) {
+            Span stack{tx.vin[i].scriptWitness.stack};
+            if (stack.size() < 2) return false; // already invalid by consensus rules (no key path)
+            if (!stack.back().empty() && stack.back()[0] == ANNEX_TAG) return false;
+            const auto& control_block = SpanPopBack(stack);
+            SpanPopBack(stack); // Ignore leaf
+            if (control_block.size() <= P2MR_CONTROL_BASE_SIZE) return false;
+            if ((control_block[0] & TAPROOT_LEAF_MASK) == TAPROOT_LEAF_TAPSCRIPT) {
+                for (const auto& item : stack) {
+                    if (item.size() > MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE) return false;
+                }
             }
         }
     }

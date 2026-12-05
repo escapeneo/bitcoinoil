@@ -196,6 +196,67 @@ struct Params {
     /** The height is that of the candidate block, not its parent. */
     bool IsAsertEnabled(int height) const { return height >= nAsertHeight; }
 
+    /** BTCOIL-PQ-001 post-quantum upgrade. All three are heights of the candidate block.
+     *  Disabled on every network until an activation height is chosen.
+     *  PQHeight - PQ_PRE_ACTIVATION_GUARD .. PQHeight - 1: no P2MR output may be created.
+     *  PQHeight:       P2MR (witness v2) and the SLH-DSA leaf are validated; MWEB is paused
+     *                  (no peg-ins, no new MWEB outputs).
+     *  PQPhaseAHeight: new outputs must be P2MR (or unspendable, or the MWEB HogAddr).
+     *  PQECOffHeight:  every secp256k1 signature check fails; the MWEB block must be empty. */
+    int PQHeight{std::numeric_limits<int>::max()};
+    int PQPhaseAHeight{std::numeric_limits<int>::max()};
+    int PQECOffHeight{std::numeric_limits<int>::max()};
+    bool IsPQActive(int height) const { return height >= PQHeight; }
+    bool IsPQPhaseA(int height) const { return height >= PQPhaseAHeight; }
+    bool IsPQECOff(int height) const { return height >= PQECOffHeight; }
+    /** Blocks the classical switch-off must leave after Phase A, on top of the coinbase maturity.
+     *  From Phase A every coinbase output is P2MR, so the last classical coinbase is in block
+     *  PQPhaseAHeight - 1. With this gap it matures and its owner still has about a day of blocks to
+     *  migrate it: no mined coin can be frozen while immature. */
+    static constexpr int PQ_MIN_BLOCKS_AFTER_MATURITY{1440};
+    /** Default distance of Phase A from PQHeight: about 8 days (2,016 blocks at 6 minutes). */
+    static constexpr int PQ_DEFAULT_PHASE_A_DELAY{2016};
+    /** Default distance of the classical switch-off from PQHeight: about 4 weeks (6,720 blocks, 28 days of
+     *  240 blocks). It must leave the maturity gap after Phase A (checked in kernel/chainparams.cpp). */
+    static constexpr int PQ_DEFAULT_EC_OFF_DELAY{6720};
+    /** Whether the three heights are ordered and leave that gap, and segwit, BIP65 and CSV are active by
+     *  PQHeight. A disabled upgrade is sane. Checked at
+     *  start-up for mainnet and testnet; regtest may use shorter schedules for tests. */
+    bool IsPQScheduleSane(int coinbase_maturity) const
+    {
+        const int never{std::numeric_limits<int>::max()};
+        // Disabled means all three: a later stage must not be scheduled without the first.
+        if (PQHeight == never) return PQPhaseAHeight == never && PQECOffHeight == never;
+        // P2MR is a witness program: before segwit an output to it could be spent by anyone.
+        if (PQHeight < SegwitHeight) return false;
+        // A P2MR script leaf runs under the block's script flags: its timelocks must be enforced from activation.
+        if (PQHeight < BIP65Height || PQHeight < CSVHeight) return false;
+        if (PQPhaseAHeight < 1) return false; // the genesis block pays a classical script
+        if (PQHeight > PQPhaseAHeight || PQPhaseAHeight > PQECOffHeight) return false;
+        return int64_t{PQECOffHeight} - PQPhaseAHeight >= int64_t{coinbase_maturity} + PQ_MIN_BLOCKS_AFTER_MATURITY;
+    }
+    /** Blocks just below PQHeight in which no P2MR output may be created (`pq-output-premature`). Below
+     *  PQHeight a witness v2 output is spendable by anyone. Wallets start paying to P2MR when the next
+     *  block is PQHeight; without this rule a miner who reorganises the chain back below PQHeight could
+     *  confirm such a payment in a block below PQHeight and take the output in the same block. With it,
+     *  the attacker must replace more than this many blocks (720 blocks, about 3 days at 6 minutes). Same
+     *  value on every network. */
+    static constexpr int PQ_PRE_ACTIVATION_GUARD{720};
+    bool IsPQPreActivationGuard(int height) const
+    {
+        return PQHeight != std::numeric_limits<int>::max() && height < PQHeight &&
+               int64_t{height} >= int64_t{PQHeight} - PQ_PRE_ACTIVATION_GUARD;
+    }
+    /** First height at which any post-quantum consensus rule applies (the guard window; never the genesis
+     *  block, which is not validated), or numeric_limits<int>::max() if the upgrade is not scheduled. */
+    int PQFirstRuleHeight() const
+    {
+        if (PQHeight == std::numeric_limits<int>::max()) return PQHeight;
+        return std::max(1, PQHeight - PQ_PRE_ACTIVATION_GUARD);
+    }
+    /** True when height is the first block of any PQ stage. */
+    bool IsPQBoundary(int height) const { return height == PQHeight || height == PQPhaseAHeight || height == PQECOffHeight; }
+
     /**
      * Check whether or not to allow legacy blocks at the given height.
      * @param nHeight Height of the block to check.

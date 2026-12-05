@@ -16,6 +16,7 @@
 #include <qt/walletmodel.h>
 
 #include <QAction>
+#include <algorithm>
 #include <QCursor>
 #include <QMessageBox>
 #include <QScrollBar>
@@ -100,6 +101,8 @@ void ReceiveCoinsDialog::setModel(WalletModel *_model)
             add_address_type(OutputType::BECH32M, tr("Bech32m (Taproot)"), tr("Bech32m (BIP-350) is an upgrade to Bech32, wallet support is still limited."));
         }
         add_address_type(OutputType::MWEB, "MWEB", "Generate an MWEB stealth address. Wallet support is still limited.");
+        updateAddressTypeNote();
+        connect(model, &WalletModel::balanceChanged, this, [this] { updateAddressTypeNote(); });
 
         // Set the button to be enabled or disabled based on whether the wallet can give out new addresses.
         ui->receiveButton->setEnabled(model->wallet().canGetAddresses());
@@ -144,6 +147,31 @@ void ReceiveCoinsDialog::updateDisplayUnit()
     }
 }
 
+// BTCOIL-PQ-001: once the post-quantum upgrade is active the wallet hands out post-quantum addresses
+// whatever type is asked for (and MWEB is paused): say so instead of offering types that no longer
+// apply. Ported from the Shibacoin post-quantum work.
+void ReceiveCoinsDialog::updateAddressTypeNote()
+{
+    if (!model) return;
+    const bool pq = model->wallet().isPQActive();
+    if (pq == m_pq_address_type_shown) return;
+    m_pq_address_type_shown = pq;
+    if (pq) {
+        m_index_before_pq = ui->addressType->currentIndex();
+        const int index = ui->addressType->count();
+        ui->addressType->addItem(tr("Post-quantum (P2MR)"), (int)model->wallet().getDefaultAddressType());
+        ui->addressType->setItemData(index, tr("New addresses are post-quantum once the upgrade is active."), Qt::ToolTipRole);
+        ui->addressType->setCurrentIndex(index);
+        ui->addressType->setEnabled(false);
+        ui->addressType->setToolTip(tr("New addresses are post-quantum once the upgrade is active."));
+    } else {
+        ui->addressType->removeItem(ui->addressType->count() - 1);
+        ui->addressType->setCurrentIndex(std::max(0, m_index_before_pq));
+        ui->addressType->setEnabled(true);
+        ui->addressType->setToolTip(QString());
+    }
+}
+
 void ReceiveCoinsDialog::on_receiveButton_clicked()
 {
     if(!model || !model->getOptionsModel() || !model->getAddressTableModel() || !model->getRecentRequestsTableModel())
@@ -159,6 +187,7 @@ void ReceiveCoinsDialog::on_receiveButton_clicked()
     {
     case AddressTableModel::EditStatus::OK: {
         // Success
+        model->warnPQBackupOnce(this);
         SendCoinsRecipient info(address, label,
             ui->reqAmount->value(), ui->reqMessage->text());
         ReceiveRequestDialog *dialog = new ReceiveRequestDialog(this);

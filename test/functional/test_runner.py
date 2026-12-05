@@ -134,6 +134,15 @@ BASE_SCRIPTS = [
     # vv Tests less than 5m vv
     'feature_fee_estimation.py',
     'feature_taproot.py',
+    'feature_pq_wallet.py --descriptors',
+    'feature_pq_edge.py --descriptors',
+    'feature_pq_psbt.py --descriptors',
+    'feature_pq_mweb_exit.py --descriptors',
+    'feature_pq_backup.py --descriptors',
+    'feature_pq_mining.py --descriptors',
+    'feature_pq_change.py --descriptors',
+    'feature_pq_rawsign.py --descriptors',
+    'feature_pq_rules_marker.py',
     'feature_block.py',
     # vv Tests less than 2m vv
     'mining_getblocktemplate_longpoll.py',

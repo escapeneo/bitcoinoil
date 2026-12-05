@@ -60,6 +60,23 @@ void auxMiningCheck(const node::NodeContext& node)
 
 }  // anonymous namespace
 
+void
+CheckPQCoinbaseScript (const Consensus::Params& params, const int height,
+                       const CScript& scriptPubKey)
+{
+  /* BTCOIL-PQ-001.  Below PQHeight a P2MR output is not validated:  anyone
+     could spend the reward.  From Phase A every coinbase output must be P2MR,
+     and the block would be invalid.  */
+  if (!params.IsPQActive (height) && scriptPubKey.IsPayToMerkleRoot ())
+    throw JSONRPCError (RPC_INVALID_ADDRESS_OR_KEY,
+                        strprintf ("Block %d is below the post-quantum activation height %d: a post-quantum (P2MR) payout address is not protected there (anyone could spend the reward). Use a classical payout address until block %d.",
+                                   height, params.PQHeight, params.PQHeight));
+  if (params.IsPQPhaseA (height) && !scriptPubKey.IsPayToMerkleRoot ())
+    throw JSONRPCError (RPC_INVALID_ADDRESS_OR_KEY,
+                        strprintf ("From block %d every coinbase output must be post-quantum (P2MR): this payout address is not. Use a P2MR (btco1z...) payout address.",
+                                   params.PQPhaseAHeight));
+}
+
 const CBlock*
 AuxpowMiner::getCurrentBlock (const ChainstateManager& chainman,
                               const CTxMemPool& mempool,
@@ -70,6 +87,10 @@ AuxpowMiner::getCurrentBlock (const ChainstateManager& chainman,
 
   {
     LOCK (cs_main);
+    /* The template is built on the current tip, under this same lock:  check
+       the payout script against the stage of exactly that height.  */
+    CheckPQCoinbaseScript (Params ().GetConsensus (),
+                           chainman.ActiveHeight () + 1, scriptPubKey);
     CScriptID scriptID (scriptPubKey);
     /* ASERT sees only timestamps:  If a block carries an old one, a long wait
        lowers the difficulty one block late.  So the age of work is limited.  */

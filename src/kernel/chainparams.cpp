@@ -9,6 +9,7 @@
 #include <chainparamsseeds.h>
 #include <arith_uint256.h>
 #include <consensus/amount.h>
+#include <consensus/consensus.h>
 #include <consensus/merkle.h>
 #include <consensus/params.h>
 #include <hash.h>
@@ -26,6 +27,9 @@
 #include <cstdint>
 #include <cstring>
 #include <type_traits>
+
+// BTCOIL-PQ-001: the default schedule must pass IsPQScheduleSane (Phase A + maturity + the migration gap before the switch-off).
+static_assert(Consensus::Params::PQ_DEFAULT_EC_OFF_DELAY - Consensus::Params::PQ_DEFAULT_PHASE_A_DELAY >= COINBASE_MATURITY + Consensus::Params::PQ_MIN_BLOCKS_AFTER_MATURITY);
 
 static CBlock CreateGenesisBlock(const char* pszTimestamp, const CScript& genesisOutputScript, uint32_t nTime, uint32_t nNonce, uint32_t nBits, int32_t nVersion, const CAmount& genesisReward)
 {
@@ -185,6 +189,8 @@ public:
             .nTxCount = 4791,
             .dTxRate  = 0.00203054592,
         };
+        // BTCOIL-PQ-001: no mined coin may be frozen by the classical switch-off while it is still immature.
+        assert(consensus.IsPQScheduleSane(COINBASE_MATURITY));
     }
 };
 
@@ -315,6 +321,8 @@ public:
             .nTxCount = 0,
             .dTxRate  = 0,
         };
+        // BTCOIL-PQ-001: no mined coin may be frozen by the classical switch-off while it is still immature.
+        assert(consensus.IsPQScheduleSane(COINBASE_MATURITY));
     }
 };
 
@@ -507,6 +515,12 @@ public:
         consensus.nLegacyBlocksBefore = -1;
         consensus.nAsertHeight = opts.asert_height.value_or(Consensus::ASERT_DISABLED);
         consensus.MWEBHeight = opts.mweb_height.value_or(std::numeric_limits<int>::max());
+        if (opts.pq_height) {
+            // Mainnet plan: Phase A about 8 days (2,016 blocks) and EC switch-off about 4 weeks (6,720 blocks, 6-minute blocks) after PQHeight.
+            consensus.PQHeight = *opts.pq_height;
+            consensus.PQPhaseAHeight = *opts.pq_height + opts.pq_phase_a_delay.value_or(Consensus::Params::PQ_DEFAULT_PHASE_A_DELAY);
+            consensus.PQECOffHeight = *opts.pq_height + opts.pq_ec_off_delay.value_or(Consensus::Params::PQ_DEFAULT_EC_OFF_DELAY);
+        }
         consensus.nAsertHalfLife = opts.asert_half_life.value_or(Consensus::ASERT_HALF_LIFE);
 
         pchMessageStart[0] = 0xfe;
@@ -542,6 +556,12 @@ public:
             consensus.vDeployments[deployment_pos].nStartTime = version_bits_params.start_time;
             consensus.vDeployments[deployment_pos].nTimeout = version_bits_params.timeout;
             consensus.vDeployments[deployment_pos].min_activation_height = version_bits_params.min_activation_height;
+        }
+        if (!consensus.IsPQScheduleSane(COINBASE_MATURITY)) {
+            // BTCOIL-PQ-001: allowed on regtest so that tests run through the stages in a few blocks. Mainnet
+            // and testnet refuse such a schedule.
+            LogPrintf("Warning: this regtest post-quantum schedule (%d, %d, %d) would not be accepted on mainnet: the stages must be ordered, start at or after segwit, BIP65 (CHECKLOCKTIMEVERIFY) and CSV (or their opcodes do nothing in P2MR script leaves at first), and leave at least %d blocks between Phase A and the classical switch-off.\n",
+                      consensus.PQHeight, consensus.PQPhaseAHeight, consensus.PQECOffHeight, COINBASE_MATURITY + Consensus::Params::PQ_MIN_BLOCKS_AFTER_MATURITY);
         }
 
         genesis = CreateGenesisBlock(1729360338, 0, 0x207fffff, 1, 50 * COIN);

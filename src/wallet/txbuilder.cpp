@@ -15,6 +15,7 @@
 #include <util/trace.h>
 #include <wallet/change.h>
 #include <wallet/fees.h>
+#include <wallet/receive.h>
 #include <wallet/spend.h>
 #include <wallet/wallet.h>
 
@@ -24,6 +25,20 @@
 namespace wallet {
 
 namespace {
+
+/** BTCOIL-PQ-001: after the classical switch-off, say why a balance the user remembers cannot be spent.
+ *  Ported from the Shibacoin post-quantum work. */
+bilingual_str InsufficientFunds(const CWallet& wallet)
+{
+    LOCK(wallet.cs_wallet);
+    if (wallet.IsPQECOff()) {
+        const CAmount frozen = GetBalance(wallet).m_mine_frozen;
+        if (frozen > 0) {
+            return strprintf(_("Insufficient funds. %s %s of this wallet is held in classical addresses, which were frozen by the post-quantum upgrade and cannot be spent."), FormatMoney(frozen), CURRENCY_UNIT);
+        }
+    }
+    return _("Insufficient funds");
+}
 
 std::optional<size_t> FindSortedMWEBOutputIndex(const std::vector<mw::MutableOutput>& outputs, const mw::Hash& output_id)
 {
@@ -155,7 +170,7 @@ TxBuilder::Ptr TxBuilder::New(const CWallet& wallet, const CCoinControl& coin_co
 util::Result<CreatedTransactionResult> TxBuilder::Build(const std::optional<int32_t>& nVersion, const std::optional<uint32_t>& nLockTime, bool sign)
 {
 
-    m_tx.nVersion = nVersion.value_or(CTransaction::CURRENT_VERSION);
+    m_tx.nVersion = nVersion.value_or(int32_t{CTransaction::CURRENT_VERSION});
     m_tx.nLockTime = nLockTime.value_or(0);
 
     m_selection_params.m_avoid_partial_spends = m_coin_control.m_avoid_partial_spends;
@@ -437,7 +452,7 @@ util::Result<SelectionResult> TxBuilder::SelectInputCoins(const CoinsResult& ava
         }
     }
 
-    return util::Error{_("Insufficient funds")};
+    return util::Error{InsufficientFunds(m_wallet)};
 }
 
 void TxBuilder::AddInputs(const std::vector<AnyWalletUTXO>& shuffled_inputs)
@@ -536,7 +551,7 @@ std::optional<util::Error> TxBuilder::AddOutputs(const SelectionResult& selectio
     }
 
     if (have_fee < need_fee) {
-        return util::Error{_("Insufficient funds")};
+        return util::Error{InsufficientFunds(m_wallet)};
     }
 
     // A transaction with change should pay exactly the requested fee. Without

@@ -13,6 +13,7 @@
 
 #include <algorithm>
 
+#include <QApplication>
 #include <QFont>
 #include <QDebug>
 
@@ -370,7 +371,15 @@ QString AddressTableModel::addRow(const QString &type, const QString &label, con
     else if(type == Receive)
     {
         // Generate a new address to associate with given label
-        auto op_dest = walletModel->wallet().getNewDestination(address_type, strLabel);
+        // BTCOIL-PQ-001: the first post-quantum address makes the wallet derive its pool of post-quantum keys,
+        // which takes several seconds: show that the application is busy.
+        const auto new_destination = [&]() {
+            QApplication::setOverrideCursor(Qt::WaitCursor);
+            auto dest = walletModel->wallet().getNewDestination(address_type, strLabel);
+            QApplication::restoreOverrideCursor();
+            return dest;
+        };
+        auto op_dest = new_destination();
         if (!op_dest) {
             WalletModel::UnlockContext ctx(walletModel->requestUnlock());
             if (!ctx.isValid()) {
@@ -378,7 +387,7 @@ QString AddressTableModel::addRow(const QString &type, const QString &label, con
                 editStatus = WALLET_UNLOCK_FAILURE;
                 return QString();
             }
-            op_dest = walletModel->wallet().getNewDestination(address_type, strLabel);
+            op_dest = new_destination();
             if (!op_dest) {
                 editStatus = KEY_GENERATION_FAILURE;
                 return QString();

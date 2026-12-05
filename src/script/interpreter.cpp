@@ -8,6 +8,7 @@
 #include <crypto/ripemd160.h>
 #include <crypto/sha1.h>
 #include <crypto/sha256.h>
+#include <crypto/slhdsa.h>
 #include <pubkey.h>
 #include <script/script.h>
 #include <uint256.h>
@@ -1057,6 +1058,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                 case OP_CHECKSIG:
                 case OP_CHECKSIGVERIFY:
                 {
+                    if (flags & SCRIPT_VERIFY_NO_EC) return set_error(serror, SCRIPT_ERR_EC_DISABLED);
                     // (sig pubkey -- bool)
                     if (stack.size() < 2)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
@@ -1081,6 +1083,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
 
                 case OP_CHECKSIGADD:
                 {
+                    if (flags & SCRIPT_VERIFY_NO_EC) return set_error(serror, SCRIPT_ERR_EC_DISABLED);
                     // OP_CHECKSIGADD is only available in Tapscript
                     if (sigversion == SigVersion::BASE || sigversion == SigVersion::WITNESS_V0) return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
 
@@ -1103,6 +1106,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                 case OP_CHECKMULTISIG:
                 case OP_CHECKMULTISIGVERIFY:
                 {
+                    if (flags & SCRIPT_VERIFY_NO_EC) return set_error(serror, SCRIPT_ERR_EC_DISABLED);
                     if (sigversion == SigVersion::TAPSCRIPT) return set_error(serror, SCRIPT_ERR_TAPSCRIPT_CHECKMULTISIG);
 
                     // ([sig ...] num_of_signatures [pubkey ...] num_of_pubkeys -- bool)
@@ -1410,7 +1414,10 @@ void PrecomputedTransactionData::Init(const T& txTo, std::vector<CTxOut>&& spent
     for (size_t inpos = 0; inpos < txTo.vin.size() && !(uses_bip143_segwit && uses_bip341_taproot); ++inpos) {
         if (!txTo.vin[inpos].scriptWitness.IsNull()) {
             if (m_spent_outputs_ready && m_spent_outputs[inpos].scriptPubKey.size() == 2 + WITNESS_V1_TAPROOT_SIZE &&
-                m_spent_outputs[inpos].scriptPubKey[0] == OP_1) {
+                (m_spent_outputs[inpos].scriptPubKey[0] == OP_1 || m_spent_outputs[inpos].scriptPubKey[0] == OP_2)) {
+                // BTCO: native witness v2 (BIP 360 P2MR) spends use the BIP 341/342 signature hash too, so they
+                // need the same precomputed data. Without this, a transaction whose only witness spends are P2MR
+                // would reach SignatureHashSchnorr without the cache (BTCOIL-PQ-001 red team PQ-02).
                 // Treat every witness-bearing spend with 34-byte scriptPubKey that starts with OP_1 as a Taproot
                 // spend. This only works if spent_outputs was provided as well, but if it wasn't, actual validation
                 // will fail anyway. Note that this branch may trigger for scriptPubKeys that aren't actually segwit
@@ -1490,6 +1497,11 @@ bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, cons
         // request a different key_version with a new sigversion.
         key_version = 0;
         break;
+    case SigVersion::P2MR_PQ:
+        // Same message layout as BIP 342; key_version 1 separates PQ-leaf signatures from tapscript ones.
+        ext_flag = 1;
+        key_version = 1;
+        break;
     default:
         assert(false);
     }
@@ -1554,7 +1566,7 @@ bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, cons
     }
 
     // Additional data for BIP 342 signatures
-    if (sigversion == SigVersion::TAPSCRIPT) {
+    if (sigversion == SigVersion::TAPSCRIPT || sigversion == SigVersion::P2MR_PQ) {
         assert(execdata.m_tapleaf_hash_init);
         ss << execdata.m_tapleaf_hash;
         ss << key_version;
@@ -1651,6 +1663,12 @@ bool GenericTransactionSignatureChecker<T>::VerifySchnorrSignature(Span<const un
 }
 
 template <class T>
+bool GenericTransactionSignatureChecker<T>::VerifyPQSignature(Span<const unsigned char> sig, Span<const unsigned char> pubkey, const uint256& sighash) const
+{
+    return slhdsa::Verify(pubkey, sighash, sig);
+}
+
+template <class T>
 bool GenericTransactionSignatureChecker<T>::CheckECDSASignature(const std::vector<unsigned char>& vchSigIn, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const
 {
     CPubKey pubkey(vchPubKey);
@@ -1700,6 +1718,20 @@ bool GenericTransactionSignatureChecker<T>::CheckSchnorrSignature(Span<const uns
         return set_error(serror, SCRIPT_ERR_SCHNORR_SIG_HASHTYPE);
     }
     if (!VerifySchnorrSignature(sig, pubkey, sighash)) return set_error(serror, SCRIPT_ERR_SCHNORR_SIG);
+    return true;
+}
+
+template <class T>
+bool GenericTransactionSignatureChecker<T>::CheckPQSignature(uint8_t alg, Span<const unsigned char> sig, Span<const unsigned char> pubkey, ScriptExecutionData& execdata, ScriptError* serror) const
+{
+    if (alg != PQ_ALG_SLHDSA_SHA2_128S || pubkey.size() != slhdsa::PUBLIC_KEY_SIZE) return set_error(serror, SCRIPT_ERR_PQ_LEAF_FORMAT);
+    if (sig.size() != slhdsa::SIGNATURE_SIZE) return set_error(serror, SCRIPT_ERR_PQ_SIG_SIZE);
+    uint256 sighash;
+    if (!this->txdata) return HandleMissingData(m_mdb);
+    if (!SignatureHashSchnorr(sighash, execdata, *txTo, nIn, SIGHASH_DEFAULT, SigVersion::P2MR_PQ, *this->txdata, m_mdb)) {
+        return set_error(serror, SCRIPT_ERR_PQ_SIG);
+    }
+    if (!VerifyPQSignature(sig, pubkey, sighash)) return set_error(serror, SCRIPT_ERR_PQ_SIG);
     return true;
 }
 
@@ -1862,6 +1894,21 @@ uint256 ComputeTaprootMerkleRoot(Span<const unsigned char> control, const uint25
     return k;
 }
 
+uint256 ComputeP2MRMerkleRoot(Span<const unsigned char> control, const uint256& tapleaf_hash)
+{
+    assert(control.size() >= P2MR_CONTROL_BASE_SIZE);
+    assert(control.size() <= P2MR_CONTROL_MAX_SIZE);
+    assert((control.size() - P2MR_CONTROL_BASE_SIZE) % TAPROOT_CONTROL_NODE_SIZE == 0);
+
+    const size_t path_len = (control.size() - P2MR_CONTROL_BASE_SIZE) / TAPROOT_CONTROL_NODE_SIZE;
+    uint256 k = tapleaf_hash;
+    for (size_t i = 0; i < path_len; ++i) {
+        Span node{control.subspan(P2MR_CONTROL_BASE_SIZE + TAPROOT_CONTROL_NODE_SIZE * i, TAPROOT_CONTROL_NODE_SIZE)};
+        k = ComputeTapbranchHash(k, node);
+    }
+    return k;
+}
+
 static bool VerifyTaprootCommitment(const std::vector<unsigned char>& control, const std::vector<unsigned char>& program, const uint256& tapleaf_hash)
 {
     assert(control.size() >= TAPROOT_CONTROL_BASE_SIZE);
@@ -1921,6 +1968,7 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
         execdata.m_annex_init = true;
         if (stack.size() == 1) {
             // Key path spending (stack size is 1 after removing optional annex)
+            if (flags & SCRIPT_VERIFY_NO_EC) return set_error(serror, SCRIPT_ERR_EC_DISABLED);
             if (!checker.CheckSchnorrSignature(stack.front(), program, SigVersion::TAPROOT, execdata, serror)) {
                 return false; // serror is set
             }
@@ -1949,6 +1997,72 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
             }
             return set_success(serror);
         }
+    } else if (witversion == P2MR_WITNESS_VERSION && program.size() == WITNESS_V2_P2MR_SIZE && !is_p2sh && (flags & (SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_NO_EC))) {
+        // BIP 360 Pay-to-Merkle-Root (BTCOIL-PQ-001). Script path only; there is no key path.
+        if (stack.empty()) return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_WITNESS_EMPTY);
+        if (stack.size() < 2) return set_error(serror, SCRIPT_ERR_P2MR_WITNESS_SIZE);
+        if (stack.size() == 2 && !stack.back().empty() && stack.back()[0] == ANNEX_TAG) {
+            // Exactly two elements with an annex-tagged last element is invalid (BIP 360).
+            return set_error(serror, SCRIPT_ERR_P2MR_WITNESS_SIZE);
+        }
+        if (stack.size() >= 3 && !stack.back().empty() && stack.back()[0] == ANNEX_TAG) {
+            const valtype& annex = SpanPopBack(stack);
+            execdata.m_annex_hash = (HashWriter{} << annex).GetSHA256();
+            execdata.m_annex_present = true;
+        } else {
+            execdata.m_annex_present = false;
+        }
+        execdata.m_annex_init = true;
+        const valtype& control = SpanPopBack(stack);
+        const valtype& script = SpanPopBack(stack);
+        if (control.size() < P2MR_CONTROL_BASE_SIZE || control.size() > P2MR_CONTROL_MAX_SIZE ||
+            ((control.size() - P2MR_CONTROL_BASE_SIZE) % TAPROOT_CONTROL_NODE_SIZE) != 0) {
+            return set_error(serror, SCRIPT_ERR_P2MR_WRONG_CONTROL_SIZE);
+        }
+        if ((control[0] & 1) != 1) return set_error(serror, SCRIPT_ERR_P2MR_BAD_CONTROL_BYTE);
+        const uint8_t leaf_version = control[0] & TAPROOT_LEAF_MASK;
+        execdata.m_tapleaf_hash = ComputeTapleafHash(leaf_version, script);
+        // The root must match before anything else, including the depth-0 rule (red team PQ-03).
+        const uint256 root = ComputeP2MRMerkleRoot(control, execdata.m_tapleaf_hash);
+        if (memcmp(root.begin(), program.data(), WITNESS_V2_P2MR_SIZE) != 0) {
+            return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+        }
+        execdata.m_tapleaf_hash_init = true;
+        if (control.size() == P2MR_CONTROL_BASE_SIZE) {
+            // Depth-0 script trees are anyone-can-spend in BIP 360 (reserved for future soft forks).
+            // Wallets must never create them. After the EC switch-off they are frozen instead.
+            if (flags & SCRIPT_VERIFY_NO_EC) return set_error(serror, SCRIPT_ERR_PQ_REQUIRED);
+            return set_success(serror);
+        }
+        if ((flags & SCRIPT_VERIFY_NO_EC) && leaf_version != P2MR_LEAF_PQ) {
+            return set_error(serror, SCRIPT_ERR_PQ_REQUIRED);
+        }
+        if (leaf_version == TAPROOT_LEAF_TAPSCRIPT) {
+            exec_script = CScript(script.begin(), script.end());
+            execdata.m_validation_weight_left = ::GetSerializeSize(witness.stack, PROTOCOL_VERSION) + VALIDATION_WEIGHT_OFFSET;
+            execdata.m_validation_weight_left_init = true;
+            return ExecuteWitnessScript(stack, exec_script, flags, SigVersion::TAPSCRIPT, checker, execdata, serror);
+        }
+        if (leaf_version == P2MR_LEAF_PQ) {
+            // Post-quantum single-key leaf: leaf = alg || pubkey, remaining witness = exactly one signature.
+            // Nothing is executed, so there is exactly one signature check per input (bounded by its size).
+            if (stack.size() != 1 || script.size() != 1 + slhdsa::PUBLIC_KEY_SIZE || script[0] != PQ_ALG_SLHDSA_SHA2_128S) {
+                return set_error(serror, SCRIPT_ERR_PQ_LEAF_FORMAT);
+            }
+            if (stack[0].size() != slhdsa::SIGNATURE_SIZE) return set_error(serror, SCRIPT_ERR_PQ_SIG_SIZE);
+            execdata.m_codeseparator_pos = 0xFFFFFFFFUL;
+            execdata.m_codeseparator_pos_init = true;
+            // Default error; a checker may replace it with a more specific one.
+            set_error(serror, SCRIPT_ERR_PQ_SIG);
+            if (!checker.CheckPQSignature(script[0], stack[0], Span{script}.subspan(1), execdata, serror)) {
+                return false; // serror is set
+            }
+            return set_success(serror);
+        }
+        if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION) {
+            return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION);
+        }
+        return set_success(serror);
     } else {
         if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM) {
             return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM);
@@ -1957,6 +2071,41 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
         return true;
     }
     // There is intentionally no return statement here, to be able to use "control reaches end of non-void function" warnings to detect gaps in the logic above.
+}
+
+PQSpendAfterECOff ClassifySpendAfterECOff(const CScript* spent_script, const CScript& script_sig, const CScriptWitness& witness)
+{
+    // The MWEB HogAddr is exempt from the switch-off (VerifyScript); it is spent only by the HogEx.
+    if (spent_script && spent_script->IsMWEBHogAddr(nullptr)) return PQSpendAfterECOff::VALID;
+    if (spent_script && !spent_script->IsPayToMerkleRoot()) return PQSpendAfterECOff::FROZEN;
+    if (!script_sig.empty()) return PQSpendAfterECOff::FROZEN; // native P2MR needs an empty scriptSig
+    if (witness.IsNull()) return PQSpendAfterECOff::UNKNOWN;   // not final
+    // As VerifyWitnessProgram for P2MR under SCRIPT_VERIFY_NO_EC.
+    Span stack{witness.stack};
+    if (stack.size() < 2) return PQSpendAfterECOff::FROZEN;
+    if (!stack.back().empty() && stack.back()[0] == ANNEX_TAG) {
+        if (stack.size() == 2) return PQSpendAfterECOff::FROZEN;
+        stack = stack.first(stack.size() - 1);
+    }
+    const auto& control{stack[stack.size() - 1]};
+    const auto& leaf{stack[stack.size() - 2]};
+    if (control.size() < P2MR_CONTROL_BASE_SIZE || control.size() > P2MR_CONTROL_MAX_SIZE ||
+        (control.size() - P2MR_CONTROL_BASE_SIZE) % TAPROOT_CONTROL_NODE_SIZE != 0 || (control[0] & 1) != 1) {
+        return PQSpendAfterECOff::FROZEN;
+    }
+    const uint8_t leaf_version = control[0] & TAPROOT_LEAF_MASK;
+    // Depth 0 (no sibling) and every leaf version but the post-quantum one fail with SCRIPT_ERR_PQ_REQUIRED.
+    if (control.size() == P2MR_CONTROL_BASE_SIZE || leaf_version != P2MR_LEAF_PQ) return PQSpendAfterECOff::FROZEN;
+    // The post-quantum leaf: one signature of the right size for a key of a known algorithm (as consensus,
+    // SCRIPT_ERR_PQ_LEAF_FORMAT and SCRIPT_ERR_PQ_SIG_SIZE).
+    if (stack.size() != 3 || leaf.size() != 1 + slhdsa::PUBLIC_KEY_SIZE || leaf[0] != PQ_ALG_SLHDSA_SHA2_128S ||
+        stack[0].size() != slhdsa::SIGNATURE_SIZE) {
+        return PQSpendAfterECOff::FROZEN;
+    }
+    if (!spent_script) return PQSpendAfterECOff::UNKNOWN;
+    const uint256 root{ComputeP2MRMerkleRoot(control, ComputeTapleafHash(leaf_version, leaf))};
+    if (memcmp(root.begin(), spent_script->data() + 2, WITNESS_V2_P2MR_SIZE) != 0) return PQSpendAfterECOff::FROZEN;
+    return PQSpendAfterECOff::VALID;
 }
 
 bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const CScriptWitness* witness, unsigned int flags, const BaseSignatureChecker& checker, ScriptError* serror)
@@ -1968,6 +2117,11 @@ bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const C
     bool hadWitness = false;
 
     set_error(serror, SCRIPT_ERR_UNKNOWN_ERROR);
+
+    // BTCOIL-PQ-001: after the EC switch-off only native P2MR outputs (and the MWEB HogAddr) can be spent.
+    if ((flags & SCRIPT_VERIFY_NO_EC) && !scriptPubKey.IsPayToMerkleRoot() && !scriptPubKey.IsMWEBHogAddr(nullptr)) {
+        return set_error(serror, SCRIPT_ERR_EC_DISABLED);
+    }
 
     if ((flags & SCRIPT_VERIFY_SIGPUSHONLY) != 0 && !scriptSig.IsPushOnly()) {
         return set_error(serror, SCRIPT_ERR_SIG_PUSHONLY);

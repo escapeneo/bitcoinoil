@@ -28,6 +28,7 @@ std::string GetAllOutputTypes()
     for (U i = (U)TxoutType::NONSTANDARD; i <= (U)TxoutType::WITNESS_UNKNOWN; ++i) {
         ret.emplace_back(GetTxnOutputType(static_cast<TxoutType>(i)));
     }
+    ret.emplace_back("witness_v2_p2mr"); // reported for P2MR outputs, see ScriptToUniv
     return Join(ret, ", ");
 }
 

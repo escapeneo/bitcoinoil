@@ -345,6 +345,15 @@ public:
 /** Initializes the script-execution cache */
 [[nodiscard]] bool InitScriptExecutionCache(size_t max_size_bytes);
 
+/** BTCOIL-PQ-001: output and MWEB rules for a transaction in a block at the given height (for the
+ *  mempool: the next block). Returns false and sets reason on violation. */
+bool CheckPQTransactionRules(const CTransaction& tx, int height, const Consensus::Params& params, std::string& reason);
+/** BTCOIL-PQ-001: block-level post-quantum rules (transaction rules for every transaction, and the MWEB
+ *  exit window: from PQHeight the extension block may only peg out to P2MR; from PQECOffHeight it is empty).
+ *  body_authenticated: the MWEB inputs and outputs were already checked against the MWEB header (ConnectBlock);
+ *  if false, a violation in them is reported as BLOCK_MUTATED. */
+bool CheckPQBlockRules(const CBlock& block, int height, const Consensus::Params& params, BlockValidationState& state, bool body_authenticated = false);
+
 /** Functions for validating blocks and updating the block tree */
 
 /** Context-independent validity checks */
@@ -507,6 +516,15 @@ protected:
 
     //! Manages the UTXO set, which is a reflection of the contents of `m_chain`.
     std::unique_ptr<CoinsViews> m_coins_views;
+
+    //! BTCOIL-PQ-001: a post-quantum stage boundary was crossed while blocks were disconnected. The mempool
+    //! is checked against the rules of the next block in MaybeUpdateMempoolForReorg, once the disconnected
+    //! transactions are back: checked earlier, a mempool child of a transaction of a disconnected block
+    //! finds no parent and is evicted. m_pq_purge_scripts: PQHeight or the switch-off was connected on the
+    //! way (see PurgeMempoolAtPQBoundary); m_pq_purge_boundary: the last boundary crossed, for the log.
+    bool m_pq_purge_pending GUARDED_BY(::cs_main){false};
+    bool m_pq_purge_scripts GUARDED_BY(::cs_main){false};
+    int m_pq_purge_boundary GUARDED_BY(::cs_main){0};
 
     //! This toggle exists for use when doing background validation for UTXO
     //! snapshots.
@@ -1031,6 +1049,14 @@ public:
 
     /** Best header we've seen so far (used for getheaders queries' starting points). */
     CBlockIndex* m_best_header GUARDED_BY(::cs_main){nullptr};
+
+    //! BTCOIL-PQ-001: set by LoadChainstate once this node is known to have validated its whole chain under
+    //! the post-quantum rules. Then FlushStateToDisk records each new coins tip in the "pqrules" marker
+    //! (synced) before the coins database is flushed. Never set by a start that only warns.
+    bool m_pq_marker_armed GUARDED_BY(::cs_main){false};
+    std::vector<int32_t> m_pq_marker_schedule GUARDED_BY(::cs_main);
+    //! The tip last recorded in the marker (the coins tip on disk once the following flush has completed).
+    uint256 m_pq_marker_tip GUARDED_BY(::cs_main);
 
     //! The total number of bytes available for us to use across all in-memory
     //! coins caches. This will be split somehow across chainstates.

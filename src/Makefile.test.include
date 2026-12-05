@@ -24,6 +24,7 @@ JSON_TEST_FILES = \
   test/data/rpc_psbt.json \
   test/data/script_tests.json \
   test/data/sighash.json \
+  test/data/slhdsa_acvp.json \
   test/data/tx_invalid.json \
   test/data/tx_valid.json
 
@@ -123,6 +124,10 @@ BITCOINOIL_TESTS =\
   test/net_tests.cpp \
   test/netbase_tests.cpp \
   test/orphanage_tests.cpp \
+  test/p2mr_tests.cpp \
+  test/p2mr_wallet_tests.cpp \
+  test/slhdsa_acvp_tests.cpp \
+  test/slhdsa_tests.cpp \
   test/pmt_tests.cpp \
   test/policy_fee_tests.cpp \
   test/policyestimator_tests.cpp \
@@ -176,6 +181,7 @@ BITCOINOIL_TESTS =\
   test/validation_chainstate_tests.cpp \
   test/validation_chainstatemanager_tests.cpp \
   test/validation_flush_tests.cpp \
+  test/validation_pq_tests.cpp \
   test/validation_tests.cpp \
   test/validationinterface_tests.cpp \
   test/versionbits_tests.cpp \
@@ -364,6 +370,7 @@ test_fuzz_fuzz_SOURCES = \
  test/fuzz/netbase_dns_lookup.cpp \
  test/fuzz/node_eviction.cpp \
  test/fuzz/p2p_transport_serialization.cpp \
+ test/fuzz/p2mr.cpp \
  test/fuzz/parse_hd_keypath.cpp \
  test/fuzz/parse_numbers.cpp \
  test/fuzz/parse_script.cpp \

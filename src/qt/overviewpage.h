@@ -21,6 +21,7 @@ namespace Ui {
 }
 
 QT_BEGIN_NAMESPACE
+class QLabel;
 class QModelIndex;
 QT_END_NAMESPACE
 
@@ -44,6 +45,8 @@ public Q_SLOTS:
 Q_SIGNALS:
     void transactionClicked(const QModelIndex &index);
     void outOfSyncWarningClicked();
+    //! BTCOIL-PQ-001: the user asked to move the classical coins to a post-quantum address.
+    void migrateClicked();
 
 protected:
     void changeEvent(QEvent* e) override;
@@ -53,6 +56,12 @@ private:
     ClientModel* clientModel{nullptr};
     WalletModel* walletModel{nullptr};
     bool m_privacy{false};
+
+    //! BTCOIL-PQ-001: coins still to migrate, or coins frozen by the classical switch-off.
+    QLabel* m_pq_notice{nullptr};
+    interfaces::WalletBalances m_balances;
+    void updatePQNotice();
+    void showPQExplanation(bool frozen);
 
     const PlatformStyle* m_platform_style;
 

@@ -272,6 +272,234 @@ bool CheckSequenceLocksAtTip(CBlockIndex* tip,
 // Returns the script flags which should be checked for a given block
 static unsigned int GetBlockScriptFlags(const CBlockIndex& block_index, const ChainstateManager& chainman);
 
+/** BTCOIL-PQ-001: script flags added by the post-quantum upgrade for a block at the given height. */
+static unsigned int GetPQScriptFlags(int height, const Consensus::Params& params)
+{
+    unsigned int flags{0};
+    if (params.IsPQActive(height)) flags |= SCRIPT_VERIFY_P2MR;
+    if (params.IsPQECOff(height)) flags |= SCRIPT_VERIFY_NO_EC;
+    return flags;
+}
+
+/** BTCOIL-PQ-001: MWEB kernel rules from PQHeight. Kernels are committed by the MWEB header (kernel root),
+ *  so these rules can mark a block invalid. Exit window (PQHeight <= height < PQECOffHeight): every kernel
+ *  must peg out, carry no peg-in, and pay every peg-out to a P2MR script. From PQECOffHeight no kernel is
+ *  allowed: kernels are Schnorr-signed. */
+static bool CheckPQMWEBKernels(const std::vector<mw::Kernel>& kernels, int height, const Consensus::Params& params, std::string& reason, std::string& debug)
+{
+    if (kernels.empty()) return true;
+    if (params.IsPQECOff(height)) {
+        reason = "pq-mweb-paused";
+        debug = "MWEB is closed after the classical switch-off";
+        return false;
+    }
+    for (const mw::Kernel& kernel : kernels) {
+        // GetPegIn() rather than HasPegIn(): a zero peg-in must not decide validity by its encoding.
+        if (kernel.GetPegIn() != 0) {
+            reason = "pq-mweb-exit-only";
+            debug = "peg-in during the MWEB exit window";
+            return false;
+        }
+        if (kernel.GetPegOuts().empty()) {
+            reason = "pq-mweb-exit-only";
+            debug = "MWEB kernel without a peg-out during the MWEB exit window";
+            return false;
+        }
+        for (const PegOutCoin& pegout : kernel.GetPegOuts()) {
+            if (!pegout.GetScriptPubKey().IsPayToMerkleRoot()) {
+                reason = "pq-mweb-exit-only";
+                debug = "MWEB peg-out to a script that is not P2MR";
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/** BTCOIL-PQ-001: output and MWEB rules for a transaction in a block at the given height
+ *  (or, for the mempool, the next block). Returns false and sets reason on violation. */
+bool CheckPQTransactionRules(const CTransaction& tx, int height, const Consensus::Params& params, std::string& reason)
+{
+    if (params.IsPQPreActivationGuard(height)) {
+        // Just below PQHeight no P2MR output may be created: it could be spent by anyone in a block below
+        // PQHeight (see Consensus::Params::PQ_PRE_ACTIVATION_GUARD). This covers the coinbase and the
+        // HogEx, whose outputs after the first are the MWEB peg-outs of the block.
+        for (const CTxOut& txout : tx.vout) {
+            if (!txout.scriptPubKey.IsPayToMerkleRoot()) continue;
+            reason = "pq-output-premature";
+            return false;
+        }
+        return true;
+    }
+    if (!params.IsPQActive(height)) return true;
+    // MWEB: no peg-ins from PQHeight. Transactions in a block never carry MWEB data (the MWEB part is in the
+    // extension block, checked by CheckPQBlockRules); a mempool transaction does, and must follow the same rules.
+    for (const CTxOut& txout : tx.vout) {
+        if (txout.scriptPubKey.IsMWEBPegin()) {
+            reason = "pq-mweb-paused";
+            return false;
+        }
+    }
+    if (tx.HasMWEBTx()) {
+        std::string debug;
+        if (!CheckPQMWEBKernels(tx.mweb_tx.m_transaction->GetKernels(), height, params, reason, debug)) return false;
+        if (!tx.mweb_tx.m_transaction->GetOutputs().empty()) {
+            reason = params.IsPQECOff(height) ? "pq-mweb-paused" : "pq-mweb-exit-only";
+            return false;
+        }
+        if (tx.mweb_tx.m_transaction->GetKernels().empty()) {
+            // Inputs without a kernel cannot balance; never relay an MWEB transaction without one.
+            reason = params.IsPQECOff(height) ? "pq-mweb-paused" : "pq-mweb-exit-only";
+            return false;
+        }
+    }
+    // The HogEx outputs after the first are the peg-outs of the block. They are committed by the merkle root.
+    if (tx.IsHogEx()) {
+        for (size_t i = 1; i < tx.vout.size(); ++i) {
+            if (!tx.vout[i].scriptPubKey.IsPayToMerkleRoot()) {
+                reason = "pq-mweb-exit-only";
+                return false;
+            }
+        }
+    }
+    if (!params.IsPQPhaseA(height)) return true;
+    // Phase A: every new output must be P2MR. Unspendable outputs (OP_RETURN, incl. the witness
+    // commitment) and the HogAddr (first output of the HogEx) are the only exceptions.
+    for (size_t i = 0; i < tx.vout.size(); ++i) {
+        const CScript& spk = tx.vout[i].scriptPubKey;
+        if (spk.IsPayToMerkleRoot() || spk.IsUnspendable()) continue;
+        if (tx.IsHogEx() && i == 0 && spk.IsMWEBHogAddr(nullptr)) continue;
+        reason = "pq-output-not-p2mr";
+        return false;
+    }
+    return true;
+}
+
+/** BTCOIL-PQ-001: block-level rules.
+ *  Called from ContextualCheckBlock (body_authenticated = false) and again from ConnectBlock after the MWEB
+ *  block has been applied (body_authenticated = true), so blocks stored by an older release are checked too.
+ *  MWEB inputs and outputs are only authenticated against the MWEB header (output and leaf-set roots) when the
+ *  block is applied. Before that a non-empty body may be a mutation of a valid block, so it is BLOCK_MUTATED;
+ *  after that it is a rule violation of the committed block, so it is BLOCK_CONSENSUS. */
+bool CheckPQBlockRules(const CBlock& block, int height, const Consensus::Params& params, BlockValidationState& state, bool body_authenticated)
+{
+    const bool guard{params.IsPQPreActivationGuard(height)};
+    if (!params.IsPQActive(height) && !guard) return true;
+    std::string reason;
+    for (const CTransactionRef& tx : block.vtx) {
+        if (!CheckPQTransactionRules(*tx, height, params, reason)) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, reason, strprintf("transaction %s violates the post-quantum rules", tx->GetHash().ToString()));
+        }
+    }
+    if (guard) return true; // MWEB is not restricted before PQHeight
+    if (!block.mweb_block.IsNull()) {
+        const auto& mweb = block.mweb_block.m_block;
+        const bool ec_off = params.IsPQECOff(height);
+        std::string debug;
+        // Kernels are committed by the MWEB header (kernel root, checked in MWEB::Node::ContextualCheckBlock).
+        if (!CheckPQMWEBKernels(mweb->GetKernels(), height, params, reason, debug)) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, reason, debug);
+        }
+        const auto body_result = body_authenticated ? BlockValidationResult::BLOCK_CONSENSUS : BlockValidationResult::BLOCK_MUTATED;
+        // No new MWEB outputs from PQHeight: value can only leave MWEB (inputs = peg-outs + fees).
+        if (!mweb->GetOutputs().empty()) {
+            return state.Invalid(body_result, ec_off ? "pq-mweb-paused" : "pq-mweb-exit-only", "new MWEB outputs after the post-quantum activation");
+        }
+        // Inputs are allowed during the exit window only (they are what is pegged out).
+        if (ec_off && !mweb->GetInputs().empty()) {
+            return state.Invalid(body_result, "pq-mweb-paused", "MWEB inputs after the classical switch-off");
+        }
+    }
+    return true;
+}
+
+/** BTCOIL-PQ-001: whether a mempool transaction is still acceptable in a block at `height` under the
+ *  post-quantum rules, after the stage changed. Checked without running a script: the transaction rules
+ *  (outputs, MWEB); below PQHeight no P2MR output or spend (anyone-can-spend there); from the classical
+ *  switch-off no input that spends anything but P2MR (SCRIPT_VERIFY_NO_EC refuses every other spent script
+ *  in VerifyScript; the HogAddr, the only exception, is spent by the HogEx alone). A spent output that cannot
+ *  be found counts as failing.
+ *
+ *  If `script_flags` is set (a boundary whose script flags add a rule: SCRIPT_VERIFY_P2MR at PQHeight,
+ *  SCRIPT_VERIFY_NO_EC at the switch-off), a transaction that spends P2MR also has its scripts verified with
+ *  those flags: a P2MR spend that does not use the SLH-DSA leaf is valid until the switch-off and invalid
+ *  from it. No other input can be affected by the new flags: they act on witness v2 programs only, and every
+ *  other input is refused above. Left in the mempool, a transaction that fails in a block would make every
+ *  block template invalid. */
+static bool PQMempoolTxStillValid(const CTransaction& tx, int height, std::optional<unsigned int> script_flags, const Consensus::Params& params,
+                                  const CTxMemPool& pool, const CCoinsViewCache& coins) EXCLUSIVE_LOCKS_REQUIRED(::cs_main, pool.cs)
+{
+    std::string reason;
+    if (!CheckPQTransactionRules(tx, height, params, reason)) return false;
+    const bool pq_active{params.IsPQActive(height)};
+    const bool ec_off{params.IsPQECOff(height)};
+    if (!pq_active) {
+        for (const CTxOut& out : tx.vout) {
+            if (out.scriptPubKey.IsPayToMerkleRoot()) return false;
+        }
+        if (tx.HasMWEBTx()) {
+            for (const PegOutCoin& pegout : tx.mweb_tx.GetPegOuts()) {
+                if (pegout.GetScriptPubKey().IsPayToMerkleRoot()) return false;
+            }
+        }
+    }
+    if (tx.vin.empty()) return true; // MWEB-only: no script to run (its kernels were checked above)
+    std::vector<CTxOut> spent_outputs;
+    spent_outputs.reserve(tx.vin.size());
+    bool spends_p2mr{false};
+    for (const CTxIn& txin : tx.vin) {
+        if (const CTransactionRef parent = pool.get(txin.prevout.hash)) {
+            if (txin.prevout.n >= parent->vout.size()) return false;
+            spent_outputs.push_back(parent->vout[txin.prevout.n]);
+        } else {
+            const Coin& coin = coins.AccessCoin(txin.prevout);
+            if (coin.IsSpent()) return false;
+            spent_outputs.push_back(coin.out);
+        }
+        const bool p2mr{spent_outputs.back().scriptPubKey.IsPayToMerkleRoot()};
+        if (!pq_active && p2mr) return false;
+        if (ec_off && !p2mr) return false;
+        spends_p2mr |= p2mr;
+    }
+    if (!script_flags || !spends_p2mr) return true;
+    PrecomputedTransactionData txdata;
+    txdata.Init(tx, std::move(spent_outputs));
+    TxValidationState state;
+    // The coins view is not read: txdata already holds every spent output. Results are cached under these
+    // flags, so the block template built next does not verify the scripts a second time.
+    if (!CheckInputScripts(tx, state, coins, *script_flags, /*cacheSigStore=*/true, /*cacheFullScriptStore=*/true, txdata)) {
+        LogPrint(BCLog::MEMPOOL, "post-quantum stage boundary: %s fails the scripts of block %d: %s\n", tx.GetHash().ToString(), height, state.ToString());
+        return false;
+    }
+    return true;
+}
+
+/** BTCOIL-PQ-001: the next block is now at `next_height`, and the rules changed because the block at
+ *  `boundary_height` is the first of a post-quantum stage (on connect both are the same; on disconnect the
+ *  next block is one below the boundary). Remove the transactions (and their descendants) that the rules of
+ *  the next block do not accept; keep the others. `script_flags` (the consensus script flags of the next
+ *  block) is set only where the new flags can fail a transaction that passed the old ones (see
+ *  PQMempoolTxStillValid): when PQHeight or the switch-off is connected. Phase A adds no script flag, and
+ *  going down a boundary only removes flags. */
+static void PurgeMempoolAtPQBoundary(CTxMemPool& pool, const CCoinsViewCache& coins, int boundary_height, int next_height,
+                                     std::optional<unsigned int> script_flags, const Consensus::Params& params) EXCLUSIVE_LOCKS_REQUIRED(::cs_main, pool.cs)
+{
+    if (!params.IsPQBoundary(boundary_height)) return;
+    std::vector<CTransactionRef> invalid;
+    for (const auto& entry : pool.mapTx) {
+        if (!PQMempoolTxStillValid(entry.GetTx(), next_height, script_flags, params, pool, coins)) invalid.push_back(entry.GetSharedTx());
+    }
+    const size_t before{pool.mapTx.size()};
+    for (const auto& tx : invalid) {
+        if (pool.exists(GenTxid::Txid(tx->GetHash()))) pool.removeRecursive(*tx, MemPoolRemovalReason::EXPIRY);
+    }
+    LogPrintf("Post-quantum stage boundary at height %d: removed %u of %u mempool transactions that the next block (%d) does not accept (%s)\n",
+              boundary_height, before - pool.mapTx.size(), before, next_height,
+              script_flags ? "scripts of P2MR spends verified" : "no script verified");
+}
+
+static unsigned int PQNextBlockScriptFlags(const CBlockIndex& tip, const ChainstateManager& chainman);
+
 static void LimitMempoolSize(CTxMemPool& pool, CCoinsViewCache& coins_cache)
     EXCLUSIVE_LOCKS_REQUIRED(::cs_main, pool.cs)
 {
@@ -480,6 +708,14 @@ void Chainstate::MaybeUpdateMempoolForReorg(
 
     // We also need to remove any now-immature transactions
     m_mempool->removeForReorg(m_chain, filter_final_and_mature);
+    // BTCOIL-PQ-001: a stage boundary was crossed; the disconnected transactions are back (or gone with their
+    // descendants), so every mempool transaction finds its parents. Check them against the next block.
+    if (m_pq_purge_pending && m_chain.Tip()) {
+        const std::optional<unsigned int> script_flags{m_pq_purge_scripts ? std::optional{PQNextBlockScriptFlags(*m_chain.Tip(), m_chainman)} : std::nullopt};
+        PurgeMempoolAtPQBoundary(*m_mempool, CoinsTip(), m_pq_purge_boundary, m_chain.Height() + 1, script_flags, m_chainman.GetParams().GetConsensus());
+    }
+    m_pq_purge_pending = false;
+    m_pq_purge_scripts = false;
     // Re-limit mempool size, in case we added any transactions
     LimitMempoolSize(*m_mempool, this->CoinsTip());
 }
@@ -866,6 +1102,30 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         }
     }
 
+    // BTCOIL-PQ-001: apply the post-quantum rules of the next block.
+    {
+        const Consensus::Params& pq_params = m_active_chainstate.m_chainman.GetParams().GetConsensus();
+        const int next_height = m_active_chainstate.m_chain.Height() + 1;
+        std::string pq_reason;
+        // Checked first, so that a payment to P2MR below PQHeight gets the same answer in the guard window
+        // (where it would also fail pq-output-premature) as before it.
+        if (!pq_params.IsPQActive(next_height)) {
+            // Before activation a witness v2 output is spendable by anyone once mined: never relay one,
+            // whether it is a transaction output or an MWEB peg-out destination.
+            bool pays_p2mr = std::any_of(tx.vout.begin(), tx.vout.end(), [](const CTxOut& o) { return o.scriptPubKey.IsPayToMerkleRoot(); });
+            if (tx.HasMWEBTx()) {
+                for (const PegOutCoin& pegout : tx.mweb_tx.GetPegOuts()) {
+                    if (pegout.GetScriptPubKey().IsPayToMerkleRoot()) pays_p2mr = true;
+                }
+            }
+            if (pays_p2mr) return state.Invalid(TxValidationResult::TX_PREMATURE_SPEND, "p2mr-not-active");
+        }
+        if (!CheckPQTransactionRules(tx, next_height, pq_params, pq_reason)) {
+            // Not TX_CONSENSUS: a peer that is one block behind a stage boundary relays these honestly.
+            return state.Invalid(TxValidationResult::TX_RECENT_CONSENSUS_CHANGE, pq_reason);
+        }
+    }
+
     // Rather not work on nonstandard transactions (unless -testnet/-regtest)
     std::string reason;
     if (m_pool.m_require_standard && !IsStandardTx(tx, m_pool.m_max_datacarrier_bytes, m_pool.m_permit_bare_multisig, m_pool.m_dust_relay_feerate, reason)) {
@@ -1172,7 +1432,9 @@ bool MemPoolAccept::PolicyScriptChecks(const ATMPArgs& args, Workspace& ws)
     const CTransaction& tx = *ws.m_ptx;
     TxValidationState& state = ws.m_state;
 
-    constexpr unsigned int scriptVerifyFlags = STANDARD_SCRIPT_VERIFY_FLAGS;
+    // BTCOIL-PQ-001: include the post-quantum flags of the next block.
+    const unsigned int scriptVerifyFlags = STANDARD_SCRIPT_VERIFY_FLAGS |
+        GetPQScriptFlags(m_active_chainstate.m_chain.Height() + 1, m_active_chainstate.m_chainman.GetParams().GetConsensus());
 
     // Check input scripts and signatures.
     // This is done last to help prevent CPU exhaustion denial-of-service attacks.
@@ -1186,6 +1448,17 @@ bool MemPoolAccept::PolicyScriptChecks(const ATMPArgs& args, Workspace& ws)
             // Only the witness is missing, so the transaction itself may be fine.
             state.Invalid(TxValidationResult::TX_WITNESS_STRIPPED,
                     state.GetRejectReason(), state.GetDebugMessage());
+        } else if ((scriptVerifyFlags & SCRIPT_VERIFY_NO_EC) && state.GetResult() == TxValidationResult::TX_CONSENSUS &&
+                   (state.GetRejectReason() == strprintf("mandatory-script-verify-flag-failed (%s)", ScriptErrorString(SCRIPT_ERR_EC_DISABLED)) ||
+                    state.GetRejectReason() == strprintf("mandatory-script-verify-flag-failed (%s)", ScriptErrorString(SCRIPT_ERR_PQ_REQUIRED)))) {
+            // BTCOIL-PQ-001: classical spends are invalid after the EC switch-off, but wallets and peers
+            // that have not caught up relay them honestly. Do not treat the sender as misbehaving. Only the
+            // two errors of the switch-off are excused: any other script failure (a bad post-quantum
+            // signature, for example) keeps its usual result, so a peer that sends one is still penalised.
+            const std::string reject_reason{state.GetRejectReason()};
+            const std::string debug_message{state.GetDebugMessage()};
+            state = TxValidationState{};
+            state.Invalid(TxValidationResult::TX_RECENT_CONSENSUS_CHANGE, reject_reason, debug_message);
         }
         return false; // state filled in by CheckInputScripts
     }
@@ -1217,6 +1490,7 @@ bool MemPoolAccept::ConsensusScriptChecks(const ATMPArgs& args, Workspace& ws)
     // invalid blocks (using TestBlockValidity), however allowing such
     // transactions into the mempool can be exploited as a DoS attack.
     unsigned int currentBlockScriptVerifyFlags{GetBlockScriptFlags(*m_active_chainstate.m_chain.Tip(), m_active_chainstate.m_chainman)};
+    currentBlockScriptVerifyFlags |= GetPQScriptFlags(m_active_chainstate.m_chain.Height() + 1, m_active_chainstate.m_chainman.GetParams().GetConsensus());
     if (!CheckInputsFromMempoolAndCache(tx, state, m_view, m_pool, currentBlockScriptVerifyFlags,
                                         ws.m_precomputed_txdata, m_active_chainstate.CoinsTip())) {
         LogPrintf("BUG! PLEASE REPORT THIS! CheckInputScripts failed against latest-block but not STANDARD flags %s, %s\n", hash.ToString(), state.ToString());
@@ -2378,7 +2652,17 @@ static unsigned int GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
         flags |= SCRIPT_VERIFY_NULLDUMMY;
     }
 
+    flags |= GetPQScriptFlags(block_index.nHeight, consensusparams);
+
     return flags;
+}
+
+/** BTCOIL-PQ-001: consensus script flags for the block after `tip`, as the mempool uses them (those of the tip,
+ *  with the post-quantum flags of the next height; see MemPoolAccept::ConsensusScriptChecks). */
+static unsigned int PQNextBlockScriptFlags(const CBlockIndex& tip, const ChainstateManager& chainman)
+{
+    const Consensus::Params& params{chainman.GetConsensus()};
+    return (GetBlockScriptFlags(tip, chainman) & ~GetPQScriptFlags(tip.nHeight, params)) | GetPQScriptFlags(tip.nHeight + 1, params);
 }
 
 
@@ -2693,6 +2977,14 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
         return false;
     }
 
+    // BTCOIL-PQ-001: also enforced here (not only in ContextualCheckBlock) so that a block accepted to disk
+    // by an older release cannot be connected in violation of the post-quantum rules. This runs after the MWEB
+    // block was applied, which authenticates its inputs and outputs against the MWEB header: every violation
+    // found here is a property of the committed block, so it is BLOCK_CONSENSUS (never BLOCK_MUTATED).
+    if (!CheckPQBlockRules(block, pindex->nHeight, params.GetConsensus(), state, /*body_authenticated=*/true)) {
+        return error("%s: post-quantum rules: %s", __func__, state.ToString());
+    }
+
     const auto time_4{SteadyClock::now()};
     time_verify += time_4 - time_2;
     LogPrint(BCLog::BENCH, "    - Verify %u txins: %.2fms (%.3fms/txin) [%.2fs (%.2fms/blk)]\n", nInputs - 1,
@@ -2903,6 +3195,18 @@ bool Chainstate::FlushStateToDisk(
             // overwrite one. Still, use a conservative safety factor of 2.
             if (!CheckDiskSpace(gArgs.GetDataDirNet(), 48 * 2 * 2 * CoinsTip().GetCacheSize())) {
                 return AbortNode(state, "Disk space is too low!", _("Disk space is too low!"));
+            }
+            // BTCOIL-PQ-001: record the tip in the "pqrules" marker first (synced), so that the marker is never
+            // behind the coins database. A crash between the two leaves the coins at the previous recorded tip,
+            // which the marker also holds.
+            if (m_chainman.m_pq_marker_armed && this == &m_chainman.ActiveChainstate()) {
+                const uint256 best{CoinsTip().GetBestBlock()};
+                if (best != m_chainman.m_pq_marker_tip) {
+                    if (!m_blockman.m_block_tree_db->WritePQRulesMarker(m_chainman.m_pq_marker_schedule, best, m_chainman.m_pq_marker_tip)) {
+                        return AbortNode(state, "Failed to write the post-quantum rules marker");
+                    }
+                    m_chainman.m_pq_marker_tip = best;
+                }
             }
             // Flush the chainstate (which may refer to block index entries).
             if (!CoinsTip().Flush())
@@ -3155,6 +3459,15 @@ bool Chainstate::DisconnectTip(BlockValidationState& state, DisconnectedBlockTra
 
     m_chain.SetTip(*pindexDelete->pprev);
 
+    // BTCOIL-PQ-001: the next block is now pindexDelete's height; before the disconnect it was one higher.
+    // If that higher height starts a stage, the mempool was filled under rules that no longer apply
+    // (for example payments to P2MR, which are anyone-can-spend below PQHeight): what they allowed is
+    // removed in MaybeUpdateMempoolForReorg, after the transactions of the disconnected blocks are back.
+    if (m_mempool && m_chainman.GetParams().GetConsensus().IsPQBoundary(pindexDelete->nHeight + 1)) {
+        m_pq_purge_pending = true;
+        m_pq_purge_boundary = pindexDelete->nHeight + 1;
+    }
+
     UpdateTip(pindexDelete->pprev);
     // Let wallets know transactions went from 1-confirmed to
     // 0-confirmed or conflicted:
@@ -3286,6 +3599,25 @@ bool Chainstate::ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew,
     // Remove conflicting transactions from the mempool.;
     if (m_mempool) {
         m_mempool->removeForBlock(blockConnecting, pindexNew->nHeight, &disconnectpool);
+        // BTCOIL-PQ-001: the next block starts a post-quantum stage, so transactions accepted under the
+        // old rules may be invalid in it. Remove those (and their descendants) rather than let a miner
+        // build an invalid block; keep the rest.
+        // In a reorganisation (blocks were disconnected), the check waits for MaybeUpdateMempoolForReorg: the
+        // transactions of the disconnected blocks are not back in the mempool yet, and their mempool children
+        // would be evicted for lack of a parent.
+        const Consensus::Params& pq_params{m_chainman.GetParams().GetConsensus()};
+        const int next_height{pindexNew->nHeight + 1};
+        if (pq_params.IsPQBoundary(next_height)) {
+            const bool new_script_rule{next_height == pq_params.PQHeight || next_height == pq_params.PQECOffHeight};
+            if (m_pq_purge_pending || !disconnectpool.queuedTx.empty()) {
+                m_pq_purge_pending = true;
+                m_pq_purge_scripts |= new_script_rule;
+                m_pq_purge_boundary = next_height;
+            } else {
+                PurgeMempoolAtPQBoundary(*m_mempool, CoinsTip(), next_height, next_height,
+                                         new_script_rule ? std::optional{PQNextBlockScriptFlags(*pindexNew, m_chainman)} : std::nullopt, pq_params);
+            }
+        }
     }
     // Update m_chain & related variables.
     m_chain.SetTip(*pindexNew);
@@ -4349,6 +4681,9 @@ static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& stat
     if (!MWEB::Node::ContextualCheckBlock(block, chainman.GetParams().GetConsensus(), chainman, pindexPrev, state)) {
         return false;
     }
+
+    // BTCOIL-PQ-001 post-quantum upgrade rules.
+    if (!CheckPQBlockRules(block, nHeight, chainman.GetParams().GetConsensus(), state)) return false;
 
     return true;
 }

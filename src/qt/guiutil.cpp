@@ -107,8 +107,24 @@ QFont fixedPitchFont(bool use_embedded_font)
 static const uint8_t dummydata[] = {0xeb,0x15,0x23,0x1d,0xfc,0xeb,0x60,0x92,0x58,0x86,0xb6,0x7d,0x06,0x52,0x99,0x92,0x59,0x15,0xae,0xb1,0x72,0xc0,0x66,0x47};
 
 // Generate a dummy address with invalid CRC, starting with the network prefix.
+static constexpr size_t sourcedata_p2mr_size = 32;
+
 static std::string DummyAddress(const CChainParams &params)
 {
+    // BTCOIL-PQ-001: show a post-quantum (P2MR, witness v2) example. A valid Bech32m string with one
+    // character changed has a bad checksum, so it can never be mistaken for a real address.
+    {
+        const std::vector<unsigned char> program(sourcedata_p2mr_size, 0x07);
+        WitnessUnknown example;
+        example.version = 2;
+        example.length = program.size();
+        std::copy(program.begin(), program.end(), example.program);
+        std::string s = EncodeDestination(example);
+        if (!s.empty()) {
+            s.back() = s.back() == 'q' ? 'p' : 'q';
+            if (!IsValidDestinationString(s)) return s;
+        }
+    }
     std::vector<unsigned char> sourcedata = params.Base58Prefix(CChainParams::PUBKEY_ADDRESS);
     sourcedata.insert(sourcedata.end(), dummydata, dummydata + sizeof(dummydata));
     for(int i=0; i<256; ++i) { // Try every trailing byte

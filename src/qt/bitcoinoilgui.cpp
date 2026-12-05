@@ -506,7 +506,7 @@ void BitcoinOilGUI::createMenuBar()
     connect(minimize_action, &QAction::triggered, [] {
         QApplication::activeWindow()->showMinimized();
     });
-    connect(qApp, &QApplication::focusWindowChanged, this, [minimize_action] (QWindow* window) {
+    connect(qApp, &QApplication::focusWindowChanged, minimize_action, [minimize_action] (QWindow* window) {
         minimize_action->setEnabled(window != nullptr && (window->flags() & Qt::Dialog) != Qt::Dialog && window->windowState() != Qt::WindowMinimized);
     });
 
@@ -521,7 +521,7 @@ void BitcoinOilGUI::createMenuBar()
         }
     });
 
-    connect(qApp, &QApplication::focusWindowChanged, this, [zoom_action] (QWindow* window) {
+    connect(qApp, &QApplication::focusWindowChanged, zoom_action, [zoom_action] (QWindow* window) {
         zoom_action->setEnabled(window != nullptr);
     });
 #endif
@@ -714,6 +714,7 @@ void BitcoinOilGUI::addWallet(WalletModel* walletModel)
     connect(wallet_view, &WalletView::outOfSyncWarningClicked, this, &BitcoinOilGUI::showModalOverlay);
     connect(wallet_view, &WalletView::transactionClicked, this, &BitcoinOilGUI::gotoHistoryPage);
     connect(wallet_view, &WalletView::coinsSent, this, &BitcoinOilGUI::gotoHistoryPage);
+    connect(wallet_view, &WalletView::sendPageRequested, this, [this] { gotoSendCoinsPage(); });
     connect(wallet_view, &WalletView::message, [this](const QString& title, const QString& message, unsigned int style) {
         this->message(title, message, style);
     });

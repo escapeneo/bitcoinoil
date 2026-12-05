@@ -615,10 +615,14 @@ bool PSBTInputSignedAndVerified(const PartiallySignedTransaction& psbt, unsigned
     }
 
     const CMutableTransaction tx = psbt.GetUnsignedTx();
+    // BTCOIL-PQ-001: a P2MR (witness v2) input is checked under the P2MR rules. Without the flag it would
+    // fail as an upgradable witness program, and a signed post-quantum input could never be finalized.
+    unsigned int flags = STANDARD_SCRIPT_VERIFY_FLAGS;
+    if (utxo.scriptPubKey.IsPayToMerkleRoot()) flags |= SCRIPT_VERIFY_P2MR;
     if (txdata) {
-        return VerifyScript(input.final_script_sig, utxo.scriptPubKey, &input.final_script_witness, STANDARD_SCRIPT_VERIFY_FLAGS, MutableTransactionSignatureChecker{&tx, input_index, utxo.nValue, *txdata, MissingDataBehavior::FAIL});
+        return VerifyScript(input.final_script_sig, utxo.scriptPubKey, &input.final_script_witness, flags, MutableTransactionSignatureChecker{&tx, input_index, utxo.nValue, *txdata, MissingDataBehavior::FAIL});
     } else {
-        return VerifyScript(input.final_script_sig, utxo.scriptPubKey, &input.final_script_witness, STANDARD_SCRIPT_VERIFY_FLAGS, MutableTransactionSignatureChecker{&tx, input_index, utxo.nValue, MissingDataBehavior::FAIL});
+        return VerifyScript(input.final_script_sig, utxo.scriptPubKey, &input.final_script_witness, flags, MutableTransactionSignatureChecker{&tx, input_index, utxo.nValue, MissingDataBehavior::FAIL});
     }
 }
 
@@ -960,4 +964,31 @@ void PartiallySignedTransaction::SetupFromTx(const CMutableTransaction& tx)
         psbt_kernel.extra_data = mweb_kernel.extradata;
         psbt_kernel.sig = mweb_kernel.signature;
     }
+}
+
+std::optional<PSBTECOffProblem> PSBTInvalidAfterECOff(const PartiallySignedTransaction& psbtx)
+{
+    std::optional<PSBTECOffProblem> unknown; // reported only if no input makes the transaction invalid
+    for (size_t i = 0; i < psbtx.inputs.size(); ++i) {
+        const PSBTInput& input{psbtx.inputs[i]};
+        if (input.IsMWEB()) continue;
+        CTxOut utxo;
+        const bool have_utxo{input.GetUTXO(utxo)};
+        switch (ClassifySpendAfterECOff(have_utxo ? &utxo.scriptPubKey : nullptr, input.final_script_sig, input.final_script_witness)) {
+        case PQSpendAfterECOff::VALID:
+            break;
+        case PQSpendAfterECOff::FROZEN:
+            if (have_utxo && !utxo.scriptPubKey.IsPayToMerkleRoot()) {
+                return PSBTECOffProblem{PSBTECOffProblem::INVALID, strprintf("The transaction spends a classical (non-P2MR) output (input %u): classical outputs are frozen from the post-quantum switch-off", i)};
+            }
+            return PSBTECOffProblem{PSBTECOffProblem::INVALID, strprintf("Input %u does not spend a P2MR output through a post-quantum signature leaf below the root (a script leaf, a depth-0 tree or another witness): invalid from the post-quantum switch-off", i)};
+        case PQSpendAfterECOff::UNKNOWN:
+            if (!unknown) {
+                unknown = have_utxo ? PSBTECOffProblem{PSBTECOffProblem::UNKNOWN_FINAL, strprintf("Input %u is not finalized: whether it can be spent after the post-quantum switch-off is unknown", i)}
+                                    : PSBTECOffProblem{PSBTECOffProblem::UNKNOWN_UTXO, strprintf("Input %u has no UTXO information: whether it can be spent after the post-quantum switch-off is unknown", i)};
+            }
+            break;
+        }
+    }
+    return unknown;
 }

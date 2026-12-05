@@ -158,6 +158,9 @@ public:
         std::optional<int> auxpow_start_height{};
         std::optional<int> asert_height{};
         std::optional<int> mweb_height{};
+        std::optional<int> pq_height{};
+        std::optional<int> pq_phase_a_delay{};
+        std::optional<int> pq_ec_off_delay{};
         std::optional<int64_t> asert_half_life{};
     };
 

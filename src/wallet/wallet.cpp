@@ -3,6 +3,9 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <crypto/slhdsa.h>
+#include <script/script_error.h>
+#include <wallet/pqscriptpubkeyman.h>
 #include <wallet/wallet.h>
 
 #include <chainparams.h>
@@ -326,17 +329,24 @@ public:
         // create initial filter with scripts from all ScriptPubKeyMans
         for (auto spkm : m_wallet.GetAllScriptPubKeyMans()) {
             auto desc_spkm{dynamic_cast<DescriptorScriptPubKeyMan*>(spkm)};
-            assert(desc_spkm != nullptr);
+            if (desc_spkm == nullptr) {
+                // The post-quantum manager (BTCOIL-PQ-001) is not a descriptor manager.
+                assert(dynamic_cast<PQScriptPubKeyMan*>(spkm) != nullptr);
+                continue;
+            }
             AddScriptPubKeys(desc_spkm);
             // save each range descriptor's end for possible future filter updates
             if (desc_spkm->IsHDEnabled()) {
                 m_last_range_ends.emplace(desc_spkm->GetID(), desc_spkm->GetEndRange());
             }
         }
+        AddPQScriptPubKeys();
     }
 
     void UpdateIfNeeded()
     {
+        // Post-quantum keys may have been topped up; their set is small, so just add all of them again.
+        AddPQScriptPubKeys();
         // repopulate filter with new scripts if top-up has happened since last iteration
         for (const auto& [desc_spkm_id, last_range_end] : m_last_range_ends) {
             auto desc_spkm{dynamic_cast<DescriptorScriptPubKeyMan*>(m_wallet.GetScriptPubKeyMan(desc_spkm_id))};
@@ -364,6 +374,24 @@ private:
       */
     std::map<uint256, int32_t> m_last_range_ends;
     GCSFilter::ElementSet m_filter_set;
+
+    size_t m_pq_script_count{0};
+
+    void AddPQScriptPubKeys()
+    {
+        // The manager can be created by another thread while a rescan runs: look it up under the wallet lock.
+        // Once created it is never removed.
+        const PQScriptPubKeyMan* pq = WITH_LOCK(m_wallet.cs_wallet, return m_wallet.GetPQScriptPubKeyMan());
+        if (!pq) return;
+        const auto scripts = pq->GetScriptPubKeys();
+        if (scripts.size() == m_pq_script_count) return; // nothing new since the last block
+        m_pq_script_count = scripts.size();
+        for (const GenericAddress& address : scripts) {
+            if (address.IsMWEB()) continue;
+            const CScript& script = address.GetScript();
+            m_filter_set.emplace(script.begin(), script.end());
+        }
+    }
 
     void AddScriptPubKeys(const DescriptorScriptPubKeyMan* desc_spkm, int32_t last_range_end = 0)
     {
@@ -471,6 +499,13 @@ std::shared_ptr<CWallet> CreateWallet(WalletContext& context, const std::string&
                         }
                     }
                 }
+                // BTCOIL-PQ-001: past PQHeight, create the (random) post-quantum keys while the wallet is unlocked,
+                // so that the locked wallet can hand out P2MR addresses.
+                if (wallet->IsPQActive()) {
+                    if (auto pq = wallet->GetOrCreatePQScriptPubKeyMan(); !pq) {
+                        wallet->WalletLogPrintf("Could not create the post-quantum keys: %s\n", util::ErrorString(pq).original);
+                    }
+                }
             }
 
             // Relock the wallet
@@ -532,6 +567,14 @@ std::shared_ptr<CWallet> RestoreWallet(WalletContext& context, const fs::path& b
     return wallet;
 }
 
+/** BTCOIL-PQ-001: post-quantum keys derived ahead of the last used one, per account (-pqkeypool). Not -keypool:
+ *  its default of 1000 would mean 2,000 SLH-DSA key generations (about 2 minutes of CPU) per wallet. */
+static uint32_t GetPQLookaheadArg(const ArgsManager& args)
+{
+    const int64_t n = args.GetIntArg("-pqkeypool", PQScriptPubKeyMan::DEFAULT_LOOKAHEAD);
+    return static_cast<uint32_t>(std::clamp<int64_t>(n, 1, PQScriptPubKeyMan::MAX_LOOKAHEAD));
+}
+
 CWallet::CWallet(interfaces::Chain* chain, const std::string& name, std::unique_ptr<WalletDatabase> database)
     : m_chain(chain),
       m_name(name),
@@ -540,6 +583,7 @@ CWallet::CWallet(interfaces::Chain* chain, const std::string& name, std::unique_
     // Wallets built directly (unit tests) take the keypool size from the global
     // arguments; CWallet::Create() overrides it from the wallet context.
     m_keypool_size = std::max(gArgs.GetIntArg("-keypool", DEFAULT_KEYPOOL_SIZE), int64_t{1});
+    m_pq_lookahead = GetPQLookaheadArg(gArgs);
     mweb_wallet = std::make_shared<MWEB::Wallet>(this);
 }
 
@@ -588,6 +632,7 @@ void CWallet::UpgradeDescriptorCache()
 
     for (ScriptPubKeyMan* spkm : GetAllScriptPubKeyMans()) {
         DescriptorScriptPubKeyMan* desc_spkm = dynamic_cast<DescriptorScriptPubKeyMan*>(spkm);
+        if (!desc_spkm) continue; // e.g. the post-quantum manager, which has no descriptor cache
         desc_spkm->UpgradeDescriptorCache();
     }
     SetWalletFlag(WALLET_FLAG_LAST_HARDENED_XPUB_CACHED);
@@ -617,6 +662,12 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase, bool accept_no_key
                     spk_man->LoadMWEBKeychain();
                 }
                 mweb_wallet->UpgradeCoins();
+
+                // BTCOIL-PQ-001: a wallet of the rc2 test build has no commitment to its post-quantum keys; check
+                // the keys with the secret now and record it (TopUp does both).
+                if (PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan(); pq && pq->NeedsKeysHash()) {
+                    if (pq->TopUp()) WalletLogPrintf("Recorded the commitment to the post-quantum keys of this wallet.\n");
+                }
 
                 return true;
             }
@@ -854,10 +905,23 @@ void CWallet::AddMWEBOrigins(const CWalletTx& wtx)
     }
 }
 
+bool CWallet::CheckPQCanEncrypt(std::string& error)
+{
+    PQScriptPubKeyMan* pq = WITH_LOCK(cs_wallet, return GetPQScriptPubKeyMan());
+    return !pq || pq->CheckCanEncrypt(error);
+}
+
 bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
 {
     if (IsCrypted())
         return false;
+    // BTCOIL-PQ-001: checked before anything is written. A failure in the middle of encrypting stops the node,
+    // and a secret that does not match its check key would leave a wallet that never unlocks.
+    std::string pq_error;
+    if (!CheckPQCanEncrypt(pq_error)) {
+        WalletLogPrintf("Error: the wallet was not encrypted: %s\n", pq_error);
+        return false;
+    }
 
     CKeyingMaterial _vMasterKey;
 
@@ -1993,6 +2057,68 @@ void CWallet::blockConnected(const interfaces::BlockInfo& block)
     if (!block.data->mweb_block.IsNull()) {
         SyncMWEBBlock(*block.data, block.hash, block.height, /*update_tx=*/true, /*rescanning_old_block=*/false, /*update_mempool_status=*/true);
     }
+
+    NotePQBlockProcessed(block.height);
+    AbandonTransactionsInvalidAfterPQStage();
+
+    if (!m_auxblock_payout.empty() && !block.data->vtx.empty()) {
+        for (const CTxOut& out : block.data->vtx[0]->vout) {
+            if (out.scriptPubKey == m_auxblock_payout) m_auxblock_payout_paid = true;
+        }
+    }
+}
+
+void CWallet::AbandonTransactionsInvalidAfterPQStage(bool at_load)
+{
+    AssertLockHeld(cs_wallet);
+    if (m_last_block_processed_height < 0) return;
+    const int next_height{m_last_block_processed_height + 1};
+    // Live, only when the next block starts a stage. At load (or after catching up), against the current stage:
+    // the wallet may have missed the boundary while it was not loaded.
+    if (at_load ? next_height < Params().GetConsensus().PQFirstRuleHeight() : !Params().GetConsensus().IsPQBoundary(next_height)) return;
+    // (The mempool was purged when the block was connected, before this notification: a transaction the
+    // node kept is still in the mempool and is left alone. After a reorganisation back below the boundary
+    // an abandoned transaction stays abandoned; its coins are simply available again.)
+    const bool ec_off{IsPQECOff()};
+    std::vector<uint256> invalid;
+    for (const auto& [hash, wtx] : mapWallet) {
+        if (wtx.IsCoinBase() || wtx.tx->IsHogEx() || wtx.isAbandoned() || wtx.InMempool() || GetTxDepthInMainChain(wtx) != 0) continue;
+        // At load the wallet has not learnt the mempool state yet: ask the node.
+        if (at_load && chain().isInMempool(hash)) continue;
+        bool bad{CheckPQOutputRules(CMutableTransaction{*wtx.tx}).has_value()};
+        if (!bad && ec_off) {
+            // Each input with the shared classifier (as for PSBTs). A parent the wallet does not have is looked
+            // up through the node (UTXO set and mempool); an input whose spent output stays unknown, and whose
+            // witness does not settle it, is left alone.
+            std::map<AnyOutputID, AnyCoin> coins;
+            for (const CTxIn& txin : wtx.tx->vin) {
+                const auto prev = mapWallet.find(txin.prevout.hash);
+                if (prev == mapWallet.end()) coins[txin.prevout];
+            }
+            if (!coins.empty()) chain().findCoins(coins);
+            for (const CTxIn& txin : wtx.tx->vin) {
+                const CScript* spent{nullptr};
+                if (const auto prev = mapWallet.find(txin.prevout.hash); prev != mapWallet.end()) {
+                    if (txin.prevout.n < prev->second.tx->vout.size()) spent = &prev->second.tx->vout[txin.prevout.n].scriptPubKey;
+                } else if (const auto coin = coins.find(txin.prevout); coin != coins.end() && !coin->second.IsMWEB() && !coin->second.IsNull()) {
+                    spent = &coin->second.ToBTC().out.scriptPubKey;
+                }
+                if (ClassifySpendAfterECOff(spent, txin.scriptSig, txin.scriptWitness) == PQSpendAfterECOff::FROZEN) {
+                    bad = true;
+                    break;
+                }
+            }
+        }
+        if (bad) invalid.push_back(hash);
+    }
+    for (const uint256& hash : invalid) {
+        const auto it = mapWallet.find(hash);
+        // An earlier abandonment in this loop may have covered it (descendants are abandoned too).
+        if (it == mapWallet.end() || it->second.isAbandoned() || it->second.InMempool() || (at_load && chain().isInMempool(hash))) continue;
+        if (AbandonTransaction(hash)) {
+            WalletLogPrintf("Transaction %s can no longer confirm under the post-quantum rules that start at block %d: abandoned, its coins are available again.\n", hash.ToString(), next_height);
+        }
+    }
 }
 
 void CWallet::blockDisconnected(const interfaces::BlockInfo& block)
@@ -2163,6 +2289,15 @@ bool CWallet::IsHDEnabled() const
 bool CWallet::CanGetAddresses(bool internal) const
 {
     LOCK(cs_wallet);
+    if (IsPQActive()) {
+        // BTCOIL-PQ-001: from PQHeight every new address but an MWEB one is post-quantum. A wallet whose
+        // post-quantum keys are set up (an imported secret, also in a blank wallet) can hand them out without
+        // classical keys; one whose keys are not set up yet creates them from its classical seed, as below.
+        if (const PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan(); pq && pq->IsSetUp() &&
+            (pq->CanGetAddresses(internal ? KeyPurpose::INTERNAL : KeyPurpose::EXTERNAL) || !IsLocked())) {
+            return true;
+        }
+    }
     if (m_spk_managers.empty()) return false;
     for (OutputType t : OUTPUT_TYPES) {
         auto spk_man = GetScriptPubKeyMan(t, internal);
@@ -2239,6 +2374,14 @@ bool DummySignInput(const SigningProvider& provider, CTxIn &tx_in, const CTxOut 
 {
     // Fill in dummy signatures for fee calculation.
     const CScript& scriptPubKey = txout.scriptPubKey;
+    if (scriptPubKey.IsPayToMerkleRoot()) {
+        // BTCOIL-PQ-001 single-key output: the witness always has the same shape and size.
+        tx_in.scriptSig.clear();
+        tx_in.scriptWitness.stack = {std::vector<unsigned char>(slhdsa::SIGNATURE_SIZE, 0),
+                                     std::vector<unsigned char>(1 + slhdsa::PUBLIC_KEY_SIZE, 0),
+                                     std::vector<unsigned char>(1 + 32, 0)};
+        return true;
+    }
     SignatureData sigdata;
 
     // Use max sig if watch only inputs were used, if this particular input is an external input,
@@ -2430,11 +2573,58 @@ int64_t CWallet::RescanFromTime(int64_t startTime, const WalletRescanReserver& r
  */
 CWallet::ScanResult CWallet::ScanForWalletTransactions(const uint256& start_block, int start_height, std::optional<int> max_height, const WalletRescanReserver& reserver, bool fUpdate, const bool save_progress)
 {
+    assert(reserver.isReserved());
+
+    // Reset once for the whole rescan (not for each pass below), so that an abortrescan is never lost.
+    fAbortRescan = false;
+    // BTCOIL-PQ-001: an unlocked wallet derives post-quantum keys as the rescan finds used addresses, so this scan
+    // resolves a gap left while the wallet was locked if it completes, has no stop height, starts at or below
+    // PQHeight, ends with the wallet still unlocked, and nothing is flagged again during it (a wallet locked again
+    // during the scan sets it again). The keys are topped up first: an earlier locked scan may have moved the
+    // counters past the stored keys.
+    std::optional<uint64_t> pq_rescan_token;
+    {
+        LOCK(cs_wallet);
+        if (PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan(); pq && pq->IsSetUp() && !IsLocked()) {
+            if (!pq->TopUp()) WalletLogPrintf("Post-quantum keys: could not top up the keys before the rescan.\n");
+            pq_rescan_token = pq->StartRescan();
+        }
+    }
+    ScanResult result;
+    bool pq_passes_exhausted{false};
+    for (int pass{1};; ++pass) {
+        bool pq_extended{false};
+        result = ScanBlocks(start_block, start_height, max_height, reserver, fUpdate, save_progress, pq_extended);
+        // BTCOIL-PQ-001: addresses found in use in the scanned blocks extend the post-quantum keys as the scan
+        // goes. An earlier block may pay one of the keys added later (addresses are not always paid in the order
+        // they were handed out): scan the same blocks again until a pass finds no new address in use. Only
+        // addresses found in the blocks of this scan count, not ones handed out meanwhile (getnewaddress,
+        // getauxblock, change) or found in new blocks or the mempool.
+        if (!pq_rescan_token || result.status != ScanResult::SUCCESS || !pq_extended) break;
+        if (WITH_LOCK(cs_wallet, return IsLocked())) break; // no keys could be derived: another pass finds nothing new
+        if (pass >= MAX_PQ_RESCAN_PASSES) {
+            pq_passes_exhausted = true;
+            LOCK(cs_wallet);
+            if (PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan()) {
+                pq->MarkRescanPending(strprintf("the rescan still found new post-quantum addresses in use after %d passes over the same blocks.", pass));
+            }
+            break;
+        }
+        WalletLogPrintf("Post-quantum keys: addresses in use were found and more keys derived; scanning again from block %s (pass %d).\n", start_block.ToString(), pass + 1);
+    }
+    if (pq_rescan_token && !pq_passes_exhausted && result.status == ScanResult::SUCCESS && !max_height && start_height <= Params().GetConsensus().PQHeight) {
+        LOCK(cs_wallet);
+        PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
+        if (pq && !IsLocked()) pq->FinishRescan(start_height, *pq_rescan_token);
+    }
+    return result;
+}
+
+CWallet::ScanResult CWallet::ScanBlocks(const uint256& start_block, int start_height, std::optional<int> max_height, const WalletRescanReserver& reserver, bool fUpdate, const bool save_progress, bool& pq_extended)
+{
     constexpr auto INTERVAL_TIME{60s};
     auto current_time{reserver.now()};
     auto start_time{reserver.now()};
-
-    assert(reserver.isReserved());
 
     uint256 block_hash = start_block;
     ScanResult result;
@@ -2449,7 +2639,6 @@ CWallet::ScanResult CWallet::ScanForWalletTransactions(const uint256& start_bloc
     WalletLogPrintf("Rescan started from block %s... (%s)\n", start_block.ToString(),
                     fast_rescan_filter ? "fast variant using block filters" : "slow variant inspecting all blocks");
 
-    fAbortRescan = false;
     ShowProgress(strprintf("%s " + _("Rescanning…").translated, GetDisplayName()), 0); // show rescan progress in GUI as dialog or on splashscreen, if rescan required on startup (e.g. due to corruption)
     uint256 tip_hash = WITH_LOCK(cs_wallet, return GetLastBlockHash());
     uint256 end_hash = tip_hash;
@@ -2512,6 +2701,10 @@ CWallet::ScanResult CWallet::ScanForWalletTransactions(const uint256& start_bloc
                     result.status = ScanResult::FAILURE;
                     break;
                 }
+                // BTCOIL-PQ-001: post-quantum addresses found in use in this block (cs_wallet is held throughout, so
+                // nothing else moves the count meanwhile).
+                const PQScriptPubKeyMan* pq_man = GetPQScriptPubKeyMan();
+                const uint64_t pq_found_before{pq_man ? pq_man->GetUsedAddressesFound() : 0};
                 for (size_t posInBlock = 0; posInBlock < block.vtx.size(); ++posInBlock) {
                     SyncTransaction(block.vtx[posInBlock], std::nullopt, TxStateConfirmed{block_hash, block_height, static_cast<int>(posInBlock)}, fUpdate, /*rescanning_old_block=*/true);
                 }
@@ -2519,6 +2712,8 @@ CWallet::ScanResult CWallet::ScanForWalletTransactions(const uint256& start_bloc
                 if (!block.mweb_block.IsNull()) {
                     SyncMWEBBlock(block, block_hash, block_height, fUpdate, /*rescanning_old_block=*/true, /*update_mempool_status=*/false);
                 }
+                if (pq_man && pq_man->GetUsedAddressesFound() != pq_found_before) pq_extended = true;
+                NotePQBlockProcessed(block_height);
 
                 // scan succeeded, record block as most recent successfully scanned
                 result.last_scanned_block = block_hash;
@@ -2912,6 +3107,16 @@ bool CWallet::SignTransaction(CMutableTransaction& tx, const std::map<AnyOutputI
     // that the canonical signing code later commits to.
     const bool mweb_complete = SignMWEBTransaction(*this, tx, coins);
 
+    // BTCOIL-PQ-001: the classical signers do not understand P2MR inputs and clear their witnesses.
+    // Remember the ones that are already there (for example signed by another wallet).
+    std::map<unsigned int, CScriptWitness> p2mr_witnesses;
+    for (unsigned int i = 0; i < tx.vin.size(); ++i) {
+        if (tx.vin[i].scriptWitness.IsNull()) continue;
+        const auto it = coins.find(AnyOutputID{tx.vin[i].prevout});
+        if (it == coins.end() || it->second.IsMWEB() || it->second.IsNull()) continue;
+        if (it->second.ToBTC().out.scriptPubKey.IsPayToMerkleRoot()) p2mr_witnesses[i] = tx.vin[i].scriptWitness;
+    }
+
     // Try to sign with all ScriptPubKeyMans
     bool script_complete = tx.vin.empty();
     for (ScriptPubKeyMan* spk_man : GetAllScriptPubKeyMans()) {
@@ -2920,6 +3125,26 @@ bool CWallet::SignTransaction(CMutableTransaction& tx, const std::map<AnyOutputI
         if (spk_man->SignTransaction(tx, coins, sighash, input_errors)) {
             script_complete = true;
             break;
+        }
+    }
+    for (const auto& [i, witness] : p2mr_witnesses) {
+        if (tx.vin[i].scriptWitness.IsNull()) tx.vin[i].scriptWitness = witness;
+    }
+    // BTCOIL-PQ-001: sign the wallet's own P2MR inputs and re-check every input.
+    if (!script_complete && SignPQInputs(tx, coins, sighash, input_errors)) {
+        script_complete = true;
+    }
+    // BTCOIL-PQ-001: the classical signers check their inputs without the post-quantum stage, so after the
+    // switch-off they report a classical input as complete. It can never be spent again: say so, per input.
+    if (IsPQECOff()) {
+        const int ec_off_height{Params().GetConsensus().PQECOffHeight};
+        for (unsigned int i = 0; i < tx.vin.size(); ++i) {
+            const auto it = coins.find(AnyOutputID{tx.vin[i].prevout});
+            if (it == coins.end() || it->second.IsMWEB() || it->second.IsNull()) continue;
+            const CScript& spk = it->second.ToBTC().out.scriptPubKey;
+            if (spk.IsPayToMerkleRoot() || spk.IsMWEBHogAddr(nullptr)) continue;
+            input_errors[i] = strprintf(_("This coin is frozen: classical (ECDSA/Schnorr) outputs cannot be spent from block %d (post-quantum upgrade)"), ec_off_height);
+            script_complete = false;
         }
     }
 
@@ -3087,6 +3312,14 @@ DBErrors CWallet::LoadWallet()
         assert(m_internal_spk_managers.empty());
     }
 
+    // BTCOIL-PQ-001: a wallet with post-quantum records carries the flag that makes software without them refuse
+    // it. A salvaged file keeps the records but not the flags: set it again (also when other records had errors).
+    if (nLoadWalletRet == DBErrors::LOAD_OK || nLoadWalletRet == DBErrors::NONCRITICAL_ERROR) {
+        if (const PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan(); pq && pq->HasAnyState() && !IsWalletFlagSet(WALLET_FLAG_PQ_KEYS)) {
+            SetWalletFlag(WALLET_FLAG_PQ_KEYS);
+        }
+    }
+
     return nLoadWalletRet;
 }
 
@@ -3205,12 +3438,205 @@ bool CWallet::TopUpKeyPool(unsigned int kpSize)
     for (auto spk_man : GetActiveScriptPubKeyMans()) {
         res &= spk_man->TopUp(kpSize);
     }
+    // The post-quantum manager is not an "active" manager of any address type. It can only derive (and
+    // verify) keys while the wallet is unlocked, so this is its chance; failure while locked is expected.
+    if (PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan()) pq->TopUp(kpSize);
     return res;
 }
 
-util::Result<CTxDestination> CWallet::GetNewDestination(const OutputType type, const std::string label)
+PQScriptPubKeyMan* CWallet::GetPQScriptPubKeyMan() const
+{
+    const auto it = m_spk_managers.find(PQScriptPubKeyMan::ManagerID());
+    return it == m_spk_managers.end() ? nullptr : dynamic_cast<PQScriptPubKeyMan*>(it->second.get());
+}
+
+PQScriptPubKeyMan& CWallet::LoadPQScriptPubKeyMan()
+{
+    if (PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan()) return *pq;
+    auto manager = std::make_unique<PQScriptPubKeyMan>(*this, m_pq_lookahead);
+    PQScriptPubKeyMan& ref = *manager;
+    m_spk_managers[PQScriptPubKeyMan::ManagerID()] = std::move(manager);
+    return ref;
+}
+
+util::Result<PQScriptPubKeyMan*> CWallet::GetOrCreatePQScriptPubKeyMan()
 {
     LOCK(cs_wallet);
+    PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
+    if (pq && pq->HasAnyState()) {
+        // Make sure the downgrade guard is on disk whenever post-quantum records exist.
+        if (!IsWalletFlagSet(WALLET_FLAG_PQ_KEYS)) SetWalletFlag(WALLET_FLAG_PQ_KEYS);
+        if (pq->IsSetUp()) return pq;
+        return util::Error{_("Error: the post-quantum key records of this wallet are incomplete. They are not replaced automatically, because the existing secret may be needed to recover funds. Restore a backup.")};
+    }
+    if (IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+        return util::Error{_("Error: this wallet has private keys disabled and cannot hold post-quantum keys.")};
+    }
+    if (IsLocked()) {
+        return util::Error{_("Error: unlock the wallet first so that the post-quantum keys can be created.")};
+    }
+    // A random secret (GetStrongRandBytes), stored with the wallet's other private keys (encrypted if the wallet
+    // is). It is never derived from the master key: the master public key is in clear in the wallet file and in
+    // descriptor and xpub exports, and a quantum attacker who has it can compute the master private key.
+    // The flag goes to disk first: if anything below is interrupted, older software still refuses the wallet.
+    SetWalletFlag(WALLET_FLAG_PQ_KEYS);
+    pq = &LoadPQScriptPubKeyMan();
+    if (!pq->SetupGeneration()) {
+        return util::Error{_("Error: could not create the post-quantum keys.")};
+    }
+    WalletLogPrintf("Created post-quantum (P2MR) keys from a random secret. They are not covered by earlier backups: back up the wallet again, or use exportpqsecret.\n");
+    return pq;
+}
+
+bool CWallet::PQSecretFromMaster() const
+{
+    AssertLockHeld(cs_wallet);
+    const PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
+    return pq && pq->IsSetUp() && pq->GetOrigin() != PQSecretOrigin::NONE;
+}
+
+bilingual_str CWallet::PQSecretFromMasterWarning()
+{
+    return _("The post-quantum secret of this wallet was derived from its master private key by an earlier test build. The master public key is stored in clear in the wallet file and in descriptor and xpub exports: a quantum attacker who has it can compute the secret and spend every P2MR coin of this wallet. Create a new wallet and move the coins to it.");
+}
+
+bool CWallet::PQKeysSeenOnChain(const PQScriptPubKeyMan& pq) const
+{
+    AssertLockHeld(cs_wallet);
+    for (const auto& [hash, wtx] : mapWallet) {
+        for (const CTxOut& out : wtx.tx->vout) {
+            if (pq.IsMine(GenericAddress{out.scriptPubKey}) != ISMINE_NO) return true;
+        }
+    }
+    return false;
+}
+
+bool CWallet::PQRescanNeeded() const
+{
+    AssertLockHeld(cs_wallet);
+    const PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
+    return pq && pq->IsSetUp() && pq->RescanNeeded();
+}
+
+void CWallet::NotePQBlockProcessed(int height)
+{
+    AssertLockHeld(cs_wallet);
+    if (height < Params().GetConsensus().PQHeight) return; // no P2MR coin can be older
+    PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
+    if (!pq || !pq->IsSetUp()) return;
+    if (IsLocked() && (pq->GetUnusedKeys(PQScriptPubKeyMan::ACCOUNT_RECEIVE) == 0 || pq->GetUnusedKeys(PQScriptPubKeyMan::ACCOUNT_CHANGE) == 0)) {
+        pq->MarkRescanPending(strprintf("the wallet is locked and has no post-quantum key left ahead to recognise payments in block %d.", height));
+    }
+    pq->RecordRescanIfPending(height);
+}
+
+bilingual_str CWallet::PQRescanWarning() const
+{
+    AssertLockHeld(cs_wallet);
+    const PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
+    const std::optional<int> from{pq ? pq->RescanFrom() : std::nullopt};
+    // The rescan must start at or below PQHeight (see RescanFrom); the recorded block is only reported.
+    return strprintf(_("P2MR coins of this wallet may be missing: it processed blocks while locked (first noticed at block %d) and could not derive the post-quantum keys it needed. Unlock the wallet and run rescanblockchain %d."),
+                     from.value_or(Params().GetConsensus().PQHeight), Params().GetConsensus().PQHeight);
+}
+
+std::optional<bilingual_str> CWallet::ImportPQSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change, bool replace_unused)
+{
+    LOCK(cs_wallet);
+    if (IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+        return _("Error: this wallet has private keys disabled and cannot hold post-quantum keys.");
+    }
+    if (IsLocked()) return _("Error: Please enter the wallet passphrase with walletpassphrase first.");
+    PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
+    if (!pq || !pq->HasAnyState()) {
+        // As in GetOrCreatePQScriptPubKeyMan: the downgrade guard goes to disk before the records.
+        SetWalletFlag(WALLET_FLAG_PQ_KEYS);
+        pq = &LoadPQScriptPubKeyMan();
+    }
+    // ImportSecret replaces an existing (unused) secret only before activation (PQSecretReplaceableWithoutAsking).
+    // After that only with replace_unused: the user states that no copy of this wallet handed out one of its addresses.
+    const int pq_height{Params().GetConsensus().PQHeight};
+    const bool before_activation{PQSecretReplaceableWithoutAsking()};
+    auto error = pq->ImportSecret(secret, next_receive, next_change, PQKeysSeenOnChain(*pq), before_activation || replace_unused ? std::nullopt : std::optional<int>{pq_height});
+    if (!error) WalletLogPrintf("Imported a post-quantum (P2MR) secret.\n");
+    return error;
+}
+
+bool CWallet::PQSecretReplaceableWithoutAsking() const
+{
+    AssertLockHeld(cs_wallet);
+    const int pq_height{Params().GetConsensus().PQHeight};
+    const std::optional<int> chain_height{chain().getHeight()};
+    // The best header too: a reorg back below activation does not make it safe again (a copy of this wallet may
+    // have handed out addresses while the chain was past it).
+    const std::optional<int> header_height{chain().getBestHeaderHeight()};
+    return !IsPQActive() && (!chain_height || *chain_height + 1 < pq_height) &&
+           (!header_height || *header_height + 1 < pq_height) && !chain().isInitialBlockDownload();
+}
+
+bool CWallet::IsPQActive() const
+{
+    AssertLockHeld(cs_wallet);
+    if (m_last_block_processed_height < 0) return false;
+    return Params().GetConsensus().IsPQActive(m_last_block_processed_height + 1);
+}
+
+bool CWallet::IsPQPhaseA() const
+{
+    AssertLockHeld(cs_wallet);
+    if (m_last_block_processed_height < 0) return false;
+    return Params().GetConsensus().IsPQPhaseA(m_last_block_processed_height + 1);
+}
+
+bool CWallet::IsPQPreparing() const
+{
+    AssertLockHeld(cs_wallet);
+    const int pq_height{Params().GetConsensus().PQHeight};
+    if (pq_height == std::numeric_limits<int>::max() || m_last_block_processed_height < 0) return false;
+    return m_last_block_processed_height + 1 >= pq_height - PQ_PREPARE_BLOCKS;
+}
+
+bool CWallet::IsPQECOff() const
+{
+    AssertLockHeld(cs_wallet);
+    if (m_last_block_processed_height < 0) return false;
+    return Params().GetConsensus().IsPQECOff(m_last_block_processed_height + 1);
+}
+
+std::optional<bilingual_str> CWallet::PQAddressesUnavailable() const
+{
+    AssertLockHeld(cs_wallet);
+    if (IsPQActive()) return std::nullopt;
+    // BTCOIL-PQ-001: before PQHeight a P2MR output is an unknown witness program that anyone can spend,
+    // and nodes do not relay payments to it. Handing out such an address invites losses.
+    const int pq_height{Params().GetConsensus().PQHeight};
+    if (pq_height == std::numeric_limits<int>::max()) {
+        return _("Post-quantum (P2MR) addresses are not available: the post-quantum upgrade is not scheduled on this network.");
+    }
+    return strprintf(_("Post-quantum (P2MR) addresses are not available before block %d, where the post-quantum upgrade activates (the next block is %d). Coins sent to one earlier would not be protected. Use a classical address until then."),
+                     pq_height, m_last_block_processed_height + 1);
+}
+
+util::Result<CTxDestination> CWallet::GetNewPQDestination(const std::string label)
+{
+    LOCK(cs_wallet);
+    if (const auto error = PQAddressesUnavailable()) return util::Error{*error};
+    return NewPQDestination(label);
+}
+
+util::Result<CTxDestination> CWallet::NewPQDestination(const std::string& label)
+{
+    AssertLockHeld(cs_wallet);
+    auto pq = GetOrCreatePQScriptPubKeyMan();
+    if (!pq) return util::Error{util::ErrorString(pq)};
+    auto op_dest = (*pq)->GetNewDestination(OutputType::UNKNOWN);
+    if (op_dest) SetAddressBook(*op_dest, label, AddressPurpose::RECEIVE);
+    return op_dest;
+}
+
+util::Result<CTxDestination> CWallet::NewClassicalDestination(const OutputType type, const std::string& label)
+{
+    AssertLockHeld(cs_wallet);
     auto spk_man = GetScriptPubKeyMan(type, /*internal=*/false);
     if (!spk_man) {
         return util::Error{strprintf(_("Error: No %s addresses available."), FormatOutputType(type))};
@@ -3222,6 +3648,137 @@ util::Result<CTxDestination> CWallet::GetNewDestination(const OutputType type, c
     }
 
     return op_dest;
+}
+
+util::Result<CTxDestination> CWallet::GetNewCoinbaseDestination(const OutputType type, const int block_height)
+{
+    LOCK(cs_wallet);
+    if (Params().GetConsensus().IsPQActive(block_height)) return NewPQDestination("");
+    return NewClassicalDestination(type, "");
+}
+
+util::Result<CTxDestination> CWallet::GetNewClassicalCoinbaseDestination(OutputType type)
+{
+    LOCK(cs_wallet);
+    if (type == OutputType::MWEB) type = OutputType::BECH32;
+    return NewClassicalDestination(type, "");
+}
+
+std::optional<bilingual_str> CWallet::PQAddressesNeedUnlock(const unsigned int min_unused) const
+{
+    LOCK(cs_wallet);
+    if (!IsLocked()) return std::nullopt;
+    const PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
+    if (!pq || !pq->IsSetUp()) {
+        return _("this wallet has no post-quantum keys yet and is locked, so it cannot create them");
+    }
+    if (pq->GetUnusedKeys(PQScriptPubKeyMan::ACCOUNT_RECEIVE) < min_unused) {
+        return strprintf(_("this wallet is locked and has only %u post-quantum addresses derived ahead"), pq->GetUnusedKeys(PQScriptPubKeyMan::ACCOUNT_RECEIVE));
+    }
+    return std::nullopt;
+}
+
+std::optional<bilingual_str> CWallet::CheckPQOutputRules(const CMutableTransaction& tx) const
+{
+    AssertLockHeld(cs_wallet);
+    const bool pq_active = IsPQActive();
+    const bool phase_a = IsPQPhaseA();
+    if (pq_active && !tx.mweb_tx.IsNull()) {
+        // Same rule as CheckPQBlockRules: during the exit window MWEB may only be left, to P2MR.
+        if (IsPQECOff()) return _("MWEB is closed since the classical switch-off: MWEB coins are frozen");
+        bool exit_only = tx.mweb_tx.outputs.empty() && !tx.mweb_tx.kernels.empty();
+        for (const mw::MutableKernel& kernel : tx.mweb_tx.kernels) {
+            if (kernel.pegin.value_or(0) != 0 || kernel.pegouts.empty()) exit_only = false;
+            for (const mw::PegOutRecipient& pegout : kernel.pegouts) {
+                if (!pegout.script.IsPayToMerkleRoot()) exit_only = false;
+            }
+        }
+        if (!exit_only) {
+            return _("MWEB is paused by the post-quantum upgrade: MWEB coins can only be pegged out in full to a post-quantum (P2MR) address (see exitmweb)");
+        }
+    }
+    for (const CTxOut& txout : tx.vout) {
+        const CScript& script = txout.scriptPubKey;
+        if (pq_active && script.IsMWEBPegin()) return _("MWEB is paused by the post-quantum upgrade: this transaction cannot be created");
+        if (!pq_active && script.IsPayToMerkleRoot()) {
+            return _("Post-quantum (P2MR) addresses cannot be paid before the post-quantum upgrade activates: until then anyone could spend such an output");
+        }
+        if (phase_a && !script.IsPayToMerkleRoot() && !script.IsUnspendable()) {
+            return _("Since the post-quantum upgrade, payments can only be sent to post-quantum (P2MR) addresses");
+        }
+    }
+    return std::nullopt;
+}
+
+bool CWallet::SignPQInputs(CMutableTransaction& tx, const std::map<AnyOutputID, AnyCoin>& coins, int sighash, std::map<int, bilingual_str>& input_errors) const
+{
+    AssertLockHeld(cs_wallet);
+    if (tx.vin.empty()) return false;
+
+    // The signature commits to the previous output of every input, so all of them are needed.
+    std::vector<CTxOut> spent_outputs;
+    spent_outputs.reserve(tx.vin.size());
+    bool any_p2mr{false};
+    bool amounts_known{true};
+    for (const CTxIn& txin : tx.vin) {
+        const auto it = coins.find(AnyOutputID{txin.prevout});
+        if (it == coins.end() || it->second.IsMWEB() || it->second.IsNull()) return false;
+        const CTxOut& out = it->second.ToBTC().out;
+        any_p2mr |= out.scriptPubKey.IsPayToMerkleRoot();
+        // signrawtransactionwithwallet fills in MAX_MONEY when the caller gave a previous output without
+        // its amount. A signature made over that placeholder would be invalid on the real output.
+        if (out.nValue == MAX_MONEY) amounts_known = false;
+        spent_outputs.push_back(out);
+    }
+    if (!any_p2mr) return false; // nothing for this code to add; keep the classical signers' verdict
+
+    const PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
+    const bool sighash_ok = sighash == SIGHASH_DEFAULT || sighash == SIGHASH_ALL;
+    if (pq && sighash_ok && amounts_known) {
+        pq->SignInputs(tx, spent_outputs, input_errors);
+    }
+
+    // Completeness: every input must verify under the rules of the next block. This does not depend on
+    // how many inputs this wallet signed: other signers' P2MR inputs count as well.
+    unsigned int flags = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_P2MR;
+    if (IsPQECOff()) flags |= SCRIPT_VERIFY_NO_EC;
+    PrecomputedTransactionData txdata;
+    txdata.Init(tx, std::vector<CTxOut>{spent_outputs}, /*force=*/true);
+    bool complete = true;
+    for (unsigned int i = 0; i < tx.vin.size(); ++i) {
+        const bool is_p2mr = spent_outputs[i].scriptPubKey.IsPayToMerkleRoot();
+        if (is_p2mr && !amounts_known) {
+            input_errors[i] = _("The amount of every input must be known to sign or check a post-quantum input");
+            complete = false;
+            continue;
+        }
+        if (is_p2mr && !sighash_ok && pq && pq->IsMine(spent_outputs[i].scriptPubKey) != ISMINE_NO) {
+            input_errors[i] = _("Post-quantum inputs only support the DEFAULT/ALL signature hash type");
+            complete = false;
+            continue;
+        }
+        ScriptError serror = SCRIPT_ERR_OK;
+        const MutableTransactionSignatureChecker checker(&tx, i, spent_outputs[i].nValue, txdata, MissingDataBehavior::FAIL);
+        if (VerifyScript(tx.vin[i].scriptSig, spent_outputs[i].scriptPubKey, &tx.vin[i].scriptWitness, flags, checker, &serror)) {
+            input_errors.erase(i);
+        } else {
+            // Replace the generic note of the classical signer (it does not check P2MR inputs): this input was
+            // checked, and failed.
+            if (!input_errors.count(i) || input_errors[i].original == PQ_INPUT_NOT_CHECKED) input_errors[i] = Untranslated(ScriptErrorString(serror));
+            complete = false;
+        }
+    }
+    return complete;
+}
+
+util::Result<CTxDestination> CWallet::GetNewDestination(const OutputType type, const std::string label)
+{
+    LOCK(cs_wallet);
+    if (type != OutputType::MWEB && IsPQActive()) {
+        // BTCOIL-PQ-001: from PQHeight every new receive address is post-quantum (P2MR).
+        return NewPQDestination(label);
+    }
+    return NewClassicalDestination(type, label);
 }
 
 util::Result<CTxDestination> CWallet::GetNewChangeDestination(const OutputType type)
@@ -3604,6 +4161,7 @@ std::shared_ptr<CWallet> CWallet::Create(WalletContext& context, const std::stri
     // should be possible to use std::allocate_shared.
     std::shared_ptr<CWallet> walletInstance(new CWallet(chain, name, std::move(database)), ReleaseWallet);
     walletInstance->m_keypool_size = std::max(args.GetIntArg("-keypool", DEFAULT_KEYPOOL_SIZE), int64_t{1});
+    walletInstance->m_pq_lookahead = GetPQLookaheadArg(args);
     walletInstance->m_notify_tx_changed_script = args.GetArg("-walletnotify", "");
 
     // Load wallet
@@ -3697,6 +4255,13 @@ std::shared_ptr<CWallet> CWallet::Create(WalletContext& context, const std::stri
                 break;
             }
         }
+    }
+
+    // BTCOIL-PQ-001: a post-quantum secret that an earlier test build derived from the master key is not safe
+    // against the attacker it is meant for (the master public key is in clear).
+    if (WITH_LOCK(walletInstance->cs_wallet, return walletInstance->PQSecretFromMaster())) {
+        walletInstance->WalletLogPrintf("WARNING: %s\n", CWallet::PQSecretFromMasterWarning().original);
+        warnings.push_back(CWallet::PQSecretFromMasterWarning());
     }
 
     if (!args.GetArg("-addresstype", "").empty()) {
@@ -3836,6 +4401,10 @@ std::shared_ptr<CWallet> CWallet::Create(WalletContext& context, const std::stri
     if (chain && !AttachChain(walletInstance, *chain, rescan_required, error, warnings)) {
         return nullptr;
     }
+    // BTCOIL-PQ-001: a recorded (or, after the load's scan, pending) need for a rescan is said at every load.
+    if (WITH_LOCK(walletInstance->cs_wallet, return walletInstance->PQRescanNeeded())) {
+        warnings.push_back(WITH_LOCK(walletInstance->cs_wallet, return walletInstance->PQRescanWarning()));
+    }
 
     {
         LOCK(walletInstance->cs_wallet);
@@ -3955,6 +4524,14 @@ bool CWallet::AttachChain(const std::shared_ptr<CWallet>& walletInstance, interf
             }
         }
 
+        // BTCOIL-PQ-001: the keys of a wallet that has a post-quantum secret must be there before the scan, also when
+        // it is loaded below PQHeight (initial sync) and the scan or the blocks that follow cross it. Unlocked, derive
+        // the window ahead now (-pqkeypool may have grown); locked, NotePQBlockProcessed flags what cannot be seen.
+        {
+            LOCK(walletInstance->cs_wallet);
+            if (PQScriptPubKeyMan* pq = walletInstance->GetPQScriptPubKeyMan(); pq && pq->IsSetUp() && !walletInstance->IsLocked()) pq->TopUp();
+        }
+
         chain.initMessage(_("Rescanning…").translated);
         walletInstance->WalletLogPrintf("Rescanning last %i blocks (from block %i)...\n", *tip_height - rescan_height, rescan_height);
 
@@ -3970,6 +4547,13 @@ bool CWallet::AttachChain(const std::shared_ptr<CWallet>& walletInstance, interf
         walletInstance->GetDatabase().IncrementUpdateCounter();
     }
     walletInstance->m_attaching_chain = false;
+
+    // BTCOIL-PQ-001: the boundary notification only reaches a loaded wallet. A wallet loaded (or caught up) after a
+    // stage started abandons the transactions that stage made invalid now.
+    {
+        LOCK(walletInstance->cs_wallet);
+        walletInstance->AbandonTransactionsInvalidAfterPQStage(/*at_load=*/true);
+    }
 
     return true;
 }
@@ -4467,6 +5051,9 @@ std::optional<bool> CWallet::IsInternalScriptPubKeyMan(ScriptPubKeyMan* spk_man)
     if (IsLegacy()) {
         return std::nullopt;
     }
+
+    // The post-quantum manager serves both receiving and change addresses.
+    if (dynamic_cast<PQScriptPubKeyMan*>(spk_man)) return std::nullopt;
 
     const auto desc_spk_man = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man);
     if (!desc_spk_man) {
