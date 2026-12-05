@@ -99,7 +99,9 @@ public:
     //! is processed, then recorded (record "pqrescan", with the height to rescan from) so that it survives a
     //! restart after the wallet's locator has moved on.
     bool RescanNeeded() const;
-    //! The height from which a rescan is needed (recorded), if any.
+    //! The block at which the need was recorded (the first such block seen locked), if any. A rescan that clears it
+    //! must still start at or below PQHeight: payments in earlier blocks to keys beyond the stored ones (which an
+    //! unlocked wallet would have derived) were missed too.
     std::optional<int> RescanFrom() const;
     //! Set the pending flag (see RescanNeeded).
     void MarkRescanPending(const std::string& reason);
@@ -108,8 +110,9 @@ public:
     //! Called when a rescan starts with the wallet unlocked (it can derive keys as it goes): clears the pending
     //! flag and returns a token for FinishRescan.
     uint64_t StartRescan();
-    //! Called when a rescan that started unlocked at `start_height` completed: the record is erased if the scan
-    //! covered it (started at or below its height) and nothing was flagged during the scan.
+    //! Called when a rescan that started unlocked completed successfully, with no stop height, from at or below
+    //! PQHeight, and with the wallet unlocked at the end (the caller checks these): the record is erased if nothing
+    //! was flagged during the scan.
     void FinishRescan(int start_height, uint64_t token);
     void LoadRescanFrom(int from_height);
     std::vector<WalletDestination> MarkUnusedAddresses(const GenericAddress& script) override;

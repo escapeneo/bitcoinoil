@@ -118,14 +118,17 @@ are removed.
   `rescanblockchain`. A wallet loaded while the node is still below PQHeight
   (initial sync) has its stored keys and derives more before its rescan when it
   is unlocked.
-- **`pq_rescan_needed`.** `getwalletinfo` shows `pq_rescan_needed: true` (and
-  `pq_rescan_from`, a block height) when P2MR coins may be missing until a
+- **`pq_rescan_needed`.** `getwalletinfo` shows `pq_rescan_needed: true` (with
+  `pq_rescan_from`, which is PQHeight, and `pq_rescan_noticed_at`, the block
+  where the locked wallet noticed it) when P2MR coins may be missing until a
   rescan: the wallet was locked while it processed blocks past PQHeight and found
   a used address at the end of its stored keys, or could not derive the keys it
-  should keep ahead. The flag is stored in the wallet, so it survives a restart
-  and `loadwallet` warns. Unlock the wallet and run `rescanblockchain
-  <pq_rescan_from>` (or an earlier start); a completed rescan from that height
-  with the wallet unlocked clears it.
+  should keep ahead. Payments in earlier blocks to keys it could not derive were
+  missed too, so the rescan must start at PQHeight. The flag is stored in the
+  wallet, so it survives a restart and `loadwallet` warns. Unlock the wallet and
+  run `rescanblockchain <pq_rescan_from>` (or an earlier start) without a stop
+  height; only such a rescan that completes with the wallet still unlocked
+  clears it. Each rescan first tops up the post-quantum keys.
 - **`exportpqsecret` / `importpqsecret`.** `exportpqsecret` returns the
   `secret` (hex), a `fingerprint` (first 4 bytes of the hash of the key at
   index 0, hex), and the counters `receive_index` and `change_index`. Write all

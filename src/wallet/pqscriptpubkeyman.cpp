@@ -368,7 +368,7 @@ uint64_t PQScriptPubKeyMan::StartRescan()
 void PQScriptPubKeyMan::FinishRescan(int start_height, uint64_t token)
 {
     LOCK(cs_pq);
-    if (token != m_rescan_epoch || m_rescan_needed || !m_rescan_from || start_height > *m_rescan_from) return;
+    if (token != m_rescan_epoch || m_rescan_needed || !m_rescan_from) return;
     if (!WalletBatch(m_storage.GetDatabase()).ErasePQRescan()) return;
     LogPrintf("Post-quantum keys: the rescan from block %d covers the recorded need for a rescan from block %d.\n", start_height, *m_rescan_from);
     m_rescan_from.reset();

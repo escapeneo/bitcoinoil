@@ -2566,12 +2566,17 @@ CWallet::ScanResult CWallet::ScanForWalletTransactions(const uint256& start_bloc
 
     fAbortRescan = false;
     // BTCOIL-PQ-001: an unlocked wallet derives post-quantum keys as the rescan finds used addresses, so this scan
-    // resolves a gap left while the wallet was locked, if it starts at or below the recorded height and nothing is
-    // flagged again during it (a wallet locked again during the scan sets it again).
+    // resolves a gap left while the wallet was locked if it completes, has no stop height, starts at or below
+    // PQHeight, ends with the wallet still unlocked, and nothing is flagged again during it (a wallet locked again
+    // during the scan sets it again). The keys are topped up first: an earlier locked scan may have moved the
+    // counters past the stored keys.
     std::optional<uint64_t> pq_rescan_token;
     {
         LOCK(cs_wallet);
-        if (PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan(); pq && pq->IsSetUp() && !IsLocked()) pq_rescan_token = pq->StartRescan();
+        if (PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan(); pq && pq->IsSetUp() && !IsLocked()) {
+            if (!pq->TopUp()) WalletLogPrintf("Post-quantum keys: could not top up the keys before the rescan.\n");
+            pq_rescan_token = pq->StartRescan();
+        }
     }
     ShowProgress(strprintf("%s " + _("Rescanning…").translated, GetDisplayName()), 0); // show rescan progress in GUI as dialog or on splashscreen, if rescan required on startup (e.g. due to corruption)
     uint256 tip_hash = WITH_LOCK(cs_wallet, return GetLastBlockHash());
@@ -2700,9 +2705,10 @@ CWallet::ScanResult CWallet::ScanForWalletTransactions(const uint256& start_bloc
         result.status = ScanResult::USER_ABORT;
     } else {
         WalletLogPrintf("Rescan completed in %15dms\n", Ticks<std::chrono::milliseconds>(reserver.now() - start_time));
-        if (pq_rescan_token && result.status == ScanResult::SUCCESS) {
+        if (pq_rescan_token && result.status == ScanResult::SUCCESS && !max_height && start_height <= Params().GetConsensus().PQHeight) {
             LOCK(cs_wallet);
-            if (PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan()) pq->FinishRescan(start_height, *pq_rescan_token);
+            PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
+            if (pq && !IsLocked()) pq->FinishRescan(start_height, *pq_rescan_token);
         }
     }
     return result;
@@ -3460,8 +3466,9 @@ bilingual_str CWallet::PQRescanWarning() const
     AssertLockHeld(cs_wallet);
     const PQScriptPubKeyMan* pq = GetPQScriptPubKeyMan();
     const std::optional<int> from{pq ? pq->RescanFrom() : std::nullopt};
-    return strprintf(_("P2MR coins of this wallet may be missing: it processed blocks while locked and could not derive the post-quantum keys it needed. Unlock the wallet and run rescanblockchain %d."),
-                     from.value_or(Params().GetConsensus().PQHeight));
+    // The rescan must start at or below PQHeight (see RescanFrom); the recorded block is only reported.
+    return strprintf(_("P2MR coins of this wallet may be missing: it processed blocks while locked (first noticed at block %d) and could not derive the post-quantum keys it needed. Unlock the wallet and run rescanblockchain %d."),
+                     from.value_or(Params().GetConsensus().PQHeight), Params().GetConsensus().PQHeight);
 }
 
 std::optional<bilingual_str> CWallet::ImportPQSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change)
