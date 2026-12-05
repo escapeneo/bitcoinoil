@@ -167,8 +167,10 @@ RPCHelpMan importpqsecret()
 {
     return RPCHelpMan{"importpqsecret",
         "\nImport a post-quantum (P2MR) secret exported with exportpqsecret, then rescan the blockchain.\n"
-        "Only into a wallet without post-quantum keys, or into the wallet that already holds this same secret\n"
-        "(then only the next address indexes move forward). The rescan derives keys ahead as it finds used addresses." +
+        "Into a wallet without post-quantum keys (at any time), or into the wallet that already holds this same secret\n"
+        "(then only the next address indexes move forward). A different secret that was never used is replaced only while\n"
+        "the next block is below the post-quantum activation height (and the node is not syncing); after that, refused.\n"
+        "The rescan derives keys ahead as it finds used addresses." +
         HELP_REQUIRING_PASSPHRASE,
         {
             {"secret", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The 32-byte post-quantum secret, in hex"},

@@ -54,6 +54,20 @@ class PQBackupTest(BitcoinOilTestFramework):
     def run_test(self):
         node = self.nodes[0]
         miner = node.get_wallet_rpc(self.default_wallet_name)
+        self.log.info("Before activation importpqsecret replaces an unused secret")
+        self.generate(node, 1)  # out of initial block download
+        secrets = {}
+        for name in ("pre", "pre_other", "pre_third"):
+            node.createwallet(name)
+            w = node.get_wallet_rpc(name)
+            w.keypoolrefill()  # creates the post-quantum keys (preparation window), hands out no address
+            assert_equal(w.getwalletinfo()["pq_keys"], True)
+            secrets[name] = w.exportpqsecret()
+        pre = node.get_wallet_rpc("pre")
+        other = secrets["pre_other"]
+        pre.importpqsecret(other["secret"], 0, 0, False, other["fingerprint"])
+        assert_equal(pre.exportpqsecret()["secret"], other["secret"])
+
         self.log.info("Back up two wallets before they have any post-quantum keys (before activation)")
         early_backups = {}
         for name, passphrase in (("early", None), ("early_enc", "pass")):
@@ -76,6 +90,18 @@ class PQBackupTest(BitcoinOilTestFramework):
             assert "pq_secret_warning" not in info
             assert "exportpqsecret" in info["pq_backup_warning"]
             early_exports[name] = w.exportpqsecret()
+
+        self.log.info("From activation on a different secret is never replaced, even an unused one")
+        third = secrets["pre_third"]
+        assert_raises_rpc_error(-4, "replaced only before activation", pre.importpqsecret, third["secret"], 0, 0, False)
+        node.createwallet("post")
+        post = node.get_wallet_rpc("post")
+        post.keypoolrefill()
+        assert_equal(post.exportpqsecret()["receive_index"], 0)
+        assert_raises_rpc_error(-4, "replaced only before activation", post.importpqsecret, third["secret"], 0, 0, False)
+        self.log.info("...but a wallet without post-quantum keys accepts one at any time")
+        node.createwallet(wallet_name="post_blank", blank=True)
+        node.get_wallet_rpc("post_blank").importpqsecret(third["secret"], 0, 0, False, third["fingerprint"])
 
         self.test_lookahead()
         self.test_restore_finds_later_addresses(miner)

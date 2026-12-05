@@ -327,7 +327,7 @@ void PQScriptPubKeyMan::ClearRescanNeeded()
     m_rescan_needed = false;
 }
 
-std::optional<bilingual_str> PQScriptPubKeyMan::ImportSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change, bool seen_on_chain)
+std::optional<bilingual_str> PQScriptPubKeyMan::ImportSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change, bool seen_on_chain, std::optional<int> replace_refused_from)
 {
     LOCK(cs_pq);
     if (secret.size() != SECRET_SIZE) return _("The post-quantum secret must be 32 bytes (64 hex characters).");
@@ -345,18 +345,19 @@ std::optional<bilingual_str> PQScriptPubKeyMan::ImportSecret(const CKeyingMateri
     if (!p2mr::DeriveKey(secret, ACCOUNT_RECEIVE, 0, sk, pk)) return _("Error: could not derive the post-quantum keys.");
     memory_cleanse(sk.data(), sk.size());
     if (pk != m_check_pubkey) {
-        // A secret the wallet derived from its own master key, which never handed out an address and whose
-        // addresses were never found on chain, holds nothing: the imported one replaces it. (importdescriptors
-        // into a blank wallet creates such keys from the new master of a wallet encrypted after it got its keys;
-        // the coins are on the keys of the old secret.)
-        if (m_origin != PQSecretOrigin::NONE && m_next[ACCOUNT_RECEIVE] == 0 && m_next[ACCOUNT_CHANGE] == 0 && !seen_on_chain) {
-            if (!SetupFromSecret(secret, next_receive, next_change, /*replace=*/true)) {
-                return _("Error: could not store the post-quantum secret.");
-            }
-            LogPrintf("Replaced the unused post-quantum secret derived from the wallet's master key with the imported one.\n");
-            return std::nullopt;
+        // Replacing a secret is allowed only before activation, while no wallet can hand out a P2MR address: after
+        // it, a zero counter here does not prove that another copy of this wallet never handed one out.
+        if (replace_refused_from) {
+            return strprintf(_("This wallet already holds a different post-quantum secret, and the post-quantum upgrade is active (from block %d) or the node is still syncing: a secret is replaced only before activation, because another copy of this wallet may already have handed out its addresses. Import it into a new wallet (createwallet), not into this one."), *replace_refused_from);
         }
-        return _("This wallet already holds a different post-quantum secret. Import it into a new wallet (createwallet), not into this one.");
+        if (m_next[ACCOUNT_RECEIVE] != 0 || m_next[ACCOUNT_CHANGE] != 0 || seen_on_chain) {
+            return _("This wallet already holds a different post-quantum secret that has been used. Import it into a new wallet (createwallet), not into this one.");
+        }
+        if (!SetupFromSecret(secret, next_receive, next_change, /*replace=*/true)) {
+            return _("Error: could not store the post-quantum secret.");
+        }
+        LogPrintf("Replaced the unused post-quantum secret of this wallet with the imported one (before activation).\n");
+        return std::nullopt;
     }
     // Same secret: move the next indexes forward if the export knew later ones, deriving the keys up to them.
     const uint32_t next[2]{next_receive, next_change};

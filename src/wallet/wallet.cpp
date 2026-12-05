@@ -3429,8 +3429,12 @@ std::optional<bilingual_str> CWallet::ImportPQSecret(const CKeyingMaterial& secr
         SetWalletFlag(WALLET_FLAG_PQ_KEYS);
         pq = &LoadPQScriptPubKeyMan();
     }
-    // ImportSecret replaces an unused derived secret only.
-    auto error = pq->ImportSecret(secret, next_receive, next_change, PQKeysSeenOnChain(*pq));
+    // ImportSecret replaces an existing (unused) secret only before activation: the wallet's next block and the
+    // node's are below PQHeight, and the node is not in initial sync (the network may be past PQHeight).
+    const int pq_height{Params().GetConsensus().PQHeight};
+    const std::optional<int> chain_height{chain().getHeight()};
+    const bool before_activation{!IsPQActive() && (!chain_height || *chain_height + 1 < pq_height) && !chain().isInitialBlockDownload()};
+    auto error = pq->ImportSecret(secret, next_receive, next_change, PQKeysSeenOnChain(*pq), before_activation ? std::nullopt : std::optional<int>{pq_height});
     if (!error) WalletLogPrintf("Imported a post-quantum (P2MR) secret.\n");
     return error;
 }
