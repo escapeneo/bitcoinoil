@@ -9,10 +9,6 @@
 #include "plat_local.h"
 #include "sha2_api.h"
 
-#ifdef SLH_EXPERIMENTAL
-uint64_t sha2_256_compress_count = 0; /* instrumentation */
-#endif
-
 /* processing step, sets "d" and "h" as a function of all 8 inputs */
 /* and message schedule "mi", round constant "ki" */
 #define STEP_SHA256_R(a, b, c, d, e, f, g, h, mi, ki) \
@@ -54,10 +50,6 @@ void sha2_256_compress(void *v)
   uint32_t *sp = (uint32_t *)v;
   const uint32_t *mp = sp + 8;
   const uint32_t *kp = ck;
-
-#ifdef SLH_EXPERIMENTAL
-  sha2_256_compress_count++; /* instrumentation */
-#endif
 
   a = sp[0] = rev8_be32(sp[0]);
   b = sp[1] = rev8_be32(sp[1]);
