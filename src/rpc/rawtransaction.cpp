@@ -293,6 +293,17 @@ PartiallySignedTransaction ProcessPSBT(const std::string& psbt_string, const std
     return psbtx;
 }
 
+/** BTCOIL-PQ-001: the post-quantum script flags of the next block (0 before activation). */
+static unsigned int NextBlockPQScriptFlags(const ChainstateManager& chainman)
+{
+    const int height{WITH_LOCK(cs_main, return chainman.ActiveChain().Height()) + 1};
+    const Consensus::Params& params{chainman.GetConsensus()};
+    unsigned int flags{0};
+    if (params.IsPQActive(height)) flags |= SCRIPT_VERIFY_P2MR;
+    if (params.IsPQECOff(height)) flags |= SCRIPT_VERIFY_NO_EC;
+    return flags;
+}
+
 static RPCHelpMan getrawtransaction()
 {
     return RPCHelpMan{
@@ -709,10 +720,14 @@ static RPCHelpMan combinerawtransaction()
     // Fetch previous transactions (inputs):
     CCoinsView viewDummy;
     CCoinsViewCache view(&viewDummy);
+    // BTCOIL-PQ-001: a P2MR witness is chosen by the rules of the next block (after the switch-off only
+    // post-quantum leaves).
+    unsigned int next_block_flags{0};
     {
         NodeContext& node = EnsureAnyNodeContext(request.context);
         const CTxMemPool& mempool = EnsureMemPool(node);
         ChainstateManager& chainman = EnsureChainman(node);
+        next_block_flags = NextBlockPQScriptFlags(chainman);
         LOCK2(cs_main, mempool.cs);
         CCoinsViewCache &viewChain = chainman.ActiveChainstate().CoinsTip();
         CCoinsViewMemPool viewMempool(&viewChain, mempool);
@@ -734,6 +749,36 @@ static RPCHelpMan combinerawtransaction()
         const Coin& coin = view.AccessCoin(txin.prevout);
         if (coin.IsSpent()) {
             throw JSONRPCError(RPC_VERIFY_ERROR, "Input not found or already spent");
+        }
+        if (coin.out.scriptPubKey.IsPayToMerkleRoot()) {
+            // BTCOIL-PQ-001: a post-quantum (P2MR) witness cannot be merged or rebuilt from its parts (the
+            // classical signer would clear it). Keep the first one that verifies (its signature hash commits to
+            // the previous output of every input, which are all known here); if none does, the first one there is.
+            std::vector<CTxOut> spent_outputs;
+            for (const CTxIn& in : mergedTx.vin) spent_outputs.push_back(view.AccessCoin(in.prevout).out);
+            bool found{false};
+            for (const CMutableTransaction& txv : txVariants) {
+                if (txv.vin.size() <= i || txv.vin[i].scriptWitness.IsNull()) continue;
+                CMutableTransaction candidate{mergedTx};
+                candidate.vin[i].scriptWitness = txv.vin[i].scriptWitness;
+                PrecomputedTransactionData txdata;
+                txdata.Init(candidate, std::vector<CTxOut>{spent_outputs}, /*force=*/true);
+                const MutableTransactionSignatureChecker checker(&candidate, i, coin.out.nValue, txdata, MissingDataBehavior::FAIL);
+                if (VerifyScript(candidate.vin[i].scriptSig, coin.out.scriptPubKey, &candidate.vin[i].scriptWitness,
+                                 STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_P2MR | next_block_flags, checker)) {
+                    txin.scriptWitness = txv.vin[i].scriptWitness;
+                    found = true;
+                    break;
+                }
+            }
+            for (const CMutableTransaction& txv : txVariants) {
+                if (found) break;
+                if (txv.vin.size() > i && !txv.vin[i].scriptWitness.IsNull()) {
+                    txin.scriptWitness = txv.vin[i].scriptWitness;
+                    break;
+                }
+            }
+            continue;
         }
         SignatureData sigdata;
 
@@ -852,7 +897,13 @@ static RPCHelpMan signrawtransactionwithkey()
 
     // Script verification errors
     std::map<int, bilingual_str> input_errors;
-    const bool complete = SignTransaction(mtx, &keystore, coins, nHashType, input_errors);
+    bool complete = SignTransaction(mtx, &keystore, coins, nHashType, input_errors);
+    // BTCOIL-PQ-001: once the post-quantum rules apply to the next block, judge completeness by them: P2MR inputs
+    // signed elsewhere (by the wallet that holds their key) count, and after the switch-off a classical input is
+    // never complete, however well signed.
+    if (const unsigned int pq_flags{NextBlockPQScriptFlags(EnsureAnyChainman(request.context))}) {
+        complete = VerifySignedInputs(mtx, coins, pq_flags, input_errors);
+    }
 
     UniValue result(UniValue::VOBJ);
     SignTransactionResultToJSON(mtx, complete, coins, input_errors, result);
