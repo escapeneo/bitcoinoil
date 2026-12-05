@@ -53,6 +53,7 @@ const std::string PQ_CHECK{"pqcheck"};
 const std::string PQ_CSECRET{"pqcsecret"};
 const std::string PQ_KEY{"pqkey"};
 const std::string PQ_KEYSHASH{"pqkeyshash"};
+const std::string PQ_RESCAN{"pqrescan"};
 const std::string PQ_NEXT{"pqnext"};
 const std::string PQ_ORIGIN{"pqorigin"};
 const std::string PQ_SECRET{"pqsecret"};
@@ -312,6 +313,16 @@ bool WalletBatch::WritePQKey(uint32_t account, uint32_t index, const std::vector
 bool WalletBatch::WritePQKeysHash(const uint256& hash)
 {
     return WriteIC(DBKeys::PQ_KEYSHASH, hash);
+}
+
+bool WalletBatch::WritePQRescan(int32_t from_height)
+{
+    return WriteIC(DBKeys::PQ_RESCAN, from_height);
+}
+
+bool WalletBatch::ErasePQRescan()
+{
+    return EraseIC(DBKeys::PQ_RESCAN);
 }
 
 bool WalletBatch::ErasePQKey(uint32_t account, uint32_t index)
@@ -1034,6 +1045,10 @@ ReadKeyValue(CWallet* pwallet, DataStream& ssKey, CDataStream& ssValue,
             uint256 hash;
             ssValue >> hash;
             pwallet->LoadPQScriptPubKeyMan().LoadKeysHash(hash);
+        } else if (strType == DBKeys::PQ_RESCAN) {
+            int32_t from_height;
+            ssValue >> from_height;
+            pwallet->LoadPQScriptPubKeyMan().LoadRescanFrom(from_height);
         } else if (strType == DBKeys::PQ_ORIGIN) {
             std::pair<uint8_t, CKeyID> origin;
             ssValue >> origin;

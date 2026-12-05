@@ -93,11 +93,25 @@ public:
     uint32_t GetLookahead() const { return m_lookahead; }
     //! True if keys could not be derived ahead because the wallet was locked (so a rescan may miss coins).
     bool TopUpBlockedByLock() const;
-    //! True if a used address was found (by a block or a rescan) while the wallet was locked and the keys after it
-    //! could not be derived: coins on later addresses may be missing until the wallet is unlocked and rescanned.
+    //! True if P2MR coins may be missing until a rescan: a used address was found (by a block or a rescan) while the
+    //! wallet was locked and the keys after it could not be derived, or the wallet processed blocks past PQHeight
+    //! while locked with no unused key left in an account. Pending (in memory) until a block at or past PQHeight
+    //! is processed, then recorded (record "pqrescan", with the height to rescan from) so that it survives a
+    //! restart after the wallet's locator has moved on.
     bool RescanNeeded() const;
-    //! Called when a rescan starts with the wallet unlocked (it can derive keys as it goes).
-    void ClearRescanNeeded();
+    //! The height from which a rescan is needed (recorded), if any.
+    std::optional<int> RescanFrom() const;
+    //! Set the pending flag (see RescanNeeded).
+    void MarkRescanPending(const std::string& reason);
+    //! If the flag is pending, record it with `height` (the lowest recorded height is kept).
+    void RecordRescanIfPending(int height);
+    //! Called when a rescan starts with the wallet unlocked (it can derive keys as it goes): clears the pending
+    //! flag and returns a token for FinishRescan.
+    uint64_t StartRescan();
+    //! Called when a rescan that started unlocked at `start_height` completed: the record is erased if the scan
+    //! covered it (started at or below its height) and nothing was flagged during the scan.
+    void FinishRescan(int start_height, uint64_t token);
+    void LoadRescanFrom(int from_height);
     std::vector<WalletDestination> MarkUnusedAddresses(const GenericAddress& script) override;
     bool CanGetAddresses(const KeyPurpose purpose) const override;
     bool HavePrivateKeys() const override { return IsSetUp(); }
@@ -140,7 +154,9 @@ private:
     const uint32_t m_lookahead;
     mutable RecursiveMutex cs_pq;
     bool m_topup_blocked_by_lock GUARDED_BY(cs_pq){false};
-    bool m_rescan_needed GUARDED_BY(cs_pq){false};
+    bool m_rescan_needed GUARDED_BY(cs_pq){false};      //!< pending, not recorded yet
+    std::optional<int> m_rescan_from GUARDED_BY(cs_pq); //!< recorded ("pqrescan")
+    uint64_t m_rescan_epoch GUARDED_BY(cs_pq){0};       //!< counts MarkRescanPending calls
     //! Commitment to the stored public keys (record "pqkeyshash"), written whenever they were derived or checked
     //! with the secret. A locked wallet, which cannot re-derive them, hands out an address only if the stored
     //! keys still match it.

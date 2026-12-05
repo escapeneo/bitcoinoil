@@ -82,6 +82,7 @@ extern const std::string PQ_CHECK;
 extern const std::string PQ_CSECRET;
 extern const std::string PQ_KEY;
 extern const std::string PQ_KEYSHASH;
+extern const std::string PQ_RESCAN;
 extern const std::string PQ_NEXT;
 extern const std::string PQ_ORIGIN;
 extern const std::string PQ_SECRET;
@@ -311,6 +312,8 @@ public:
     bool WritePQKey(uint32_t account, uint32_t index, const std::vector<unsigned char>& pubkey);
     bool WritePQNextIndex(uint32_t account, uint32_t next);
     bool WritePQKeysHash(const uint256& hash);
+    bool WritePQRescan(int32_t from_height);
+    bool ErasePQRescan();
     bool ErasePQKey(uint32_t account, uint32_t index);
     bool ErasePQOrigin();
 

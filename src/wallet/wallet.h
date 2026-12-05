@@ -882,6 +882,12 @@ public:
     bool PQKeysSeenOnChain(const PQScriptPubKeyMan& pq) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! True if P2MR coins of this wallet may be missing until a rescan (getwalletinfo pq_rescan_needed).
     bool PQRescanNeeded() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! After the wallet processed block `height` (connected or rescanned): from PQHeight on, a locked wallet that
+    //! has a secret but no unused key left in an account cannot see coins on its next addresses; and a need for
+    //! a rescan found in this block is recorded, so that it survives the wallet's locator moving past it.
+    void NotePQBlockProcessed(int height) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! The warning for a wallet that needs a rescan (pq_rescan_needed).
+    bilingual_str PQRescanWarning() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! When the next block starts a post-quantum stage, abandon the unconfirmed transactions that its rules make
     //! invalid (outputs that are not P2MR from Phase A, classical inputs from the switch-off, MWEB data from
     //! PQHeight other than an exit, and so on). The node dropped them from its mempool; abandoning releases their

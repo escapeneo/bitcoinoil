@@ -75,7 +75,9 @@ class PQBackupTest(BitcoinOilTestFramework):
             assert_equal(node.get_wallet_rpc(name).getwalletinfo()["pq_keys"], False)
             early_backups[name] = os.path.join(self.options.tmpdir, name + ".dat")
             node.get_wallet_rpc(name).backupwallet(early_backups[name])
-        self.generate(node, PQ_HEIGHT + 10)
+        ibd = self.prepare_restore_below_pq_height()
+        self.generate(node, PQ_HEIGHT + 10, sync_fun=self.no_op)
+        self.test_restore_below_pq_height(miner, ibd)
         early_exports = {}
         for name in early_backups:
             w = node.get_wallet_rpc(name)
@@ -113,6 +115,59 @@ class PQBackupTest(BitcoinOilTestFramework):
         self.test_restore_encrypted_after_keys(miner)
         self.test_restore_early_backup(early_backups, early_exports)
         self.test_secret_from_master_of_earlier_build(miner)
+
+    def prepare_restore_below_pq_height(self):
+        self.log.info("A locked wallet with a secret, restored on a node below PQHeight (initial sync)")
+        node, node1 = self.nodes
+        node.createwallet(wallet_name="ibd", passphrase="pass")
+        w = node.get_wallet_rpc("ibd")
+        w.walletpassphrase("pass", 600)
+        w.keypoolrefill()  # the post-quantum keys: LOOKAHEAD (20) per account on this node
+        exported = w.exportpqsecret()
+        backup = os.path.join(self.options.tmpdir, "ibd.dat")
+        w.backupwallet(backup)
+        node.unloadwallet("ibd")
+        # A copy of the secret that hands out addresses on the synced node.
+        node.createwallet(wallet_name="ibd_twin")
+        node.get_wallet_rpc("ibd_twin").importpqsecret(exported["secret"], 0, 0, False, exported["fingerprint"])
+        self.disconnect_nodes(0, 1)
+        node1.restorewallet("ibd_restored", backup)
+        assert_equal(node1.getblockcount(), 1)
+        return exported
+
+    def test_restore_below_pq_height(self, miner, exported):
+        node, node1 = self.nodes
+        twin = node.get_wallet_rpc("ibd_twin")
+        addresses = [twin.getnewaddress() for _ in range(31)]
+        miner.sendtoaddress(addresses[LOOKAHEAD - 1], 1)  # the last key stored in the backup
+        miner.sendtoaddress(addresses[30], 2)  # beyond it
+        self.generate(node, 1, sync_fun=self.no_op)
+        found_height = node.getblockcount()
+        self.generate(node, 1, sync_fun=self.no_op)
+        self.log.info("...catches up while locked: it sees the payment at its last key and records the need for a rescan")
+        self.connect_nodes(0, 1)
+        self.sync_blocks()
+        restored = node1.get_wallet_rpc("ibd_restored")
+        info = restored.getwalletinfo()
+        assert_equal(info["pq_rescan_needed"], True)
+        assert_equal(info["pq_rescan_from"], found_height)
+        assert_equal(restored.getbalance(), 1)
+        self.log.info("...the record survives a restart, and the load warns")
+        self.restart_node(1)
+        self.connect_nodes(0, 1)
+        res = node1.loadwallet("ibd_restored")
+        assert any("rescanblockchain %d" % found_height in x for x in res["warnings"]), res
+        restored = node1.get_wallet_rpc("ibd_restored")
+        assert_equal(restored.getwalletinfo()["pq_rescan_from"], found_height)
+        self.log.info("...a rescan that starts after the recorded height does not clear it; one from it does")
+        restored.walletpassphrase("pass", 600)
+        restored.rescanblockchain(found_height + 1)
+        assert_equal(restored.getwalletinfo()["pq_rescan_needed"], True)
+        restored.rescanblockchain(found_height)
+        assert "pq_rescan_needed" not in restored.getwalletinfo()
+        assert_equal(restored.getbalance(), 3)
+        assert_equal(restored.exportpqsecret()["secret"], exported["secret"])
+        node1.unloadwallet("ibd_restored")
 
     def test_restore_early_backup(self, backups, exports):
         self.log.info("A backup taken before the wallet had post-quantum keys does not contain them")

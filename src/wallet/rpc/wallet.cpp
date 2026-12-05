@@ -83,7 +83,8 @@ static RPCHelpMan getwalletinfo()
                         {RPCResult::Type::BOOL, "pq_keys", "whether this wallet holds post-quantum (P2MR) keys"},
                         {RPCResult::Type::BOOL, "pq_secret_from_master", /*optional=*/true, "(only present with pq_keys) true if the post-quantum secret was derived from the wallet's master private key by an earlier test build. This is a risk: the master public key is in clear in the wallet file and in descriptor exports, and a quantum attacker who has it can compute the secret (see pq_secret_warning). New secrets are random"},
                         {RPCResult::Type::STR, "pq_secret_warning", /*optional=*/true, "(only present when pq_secret_from_master is true) what to do about it"},
-                        {RPCResult::Type::BOOL, "pq_rescan_needed", /*optional=*/true, "(only present when true) P2MR coins of this wallet may be missing: a used post-quantum address was found while the wallet was locked and the keys after it could not be derived. Unlock the wallet and run rescanblockchain"},
+                        {RPCResult::Type::BOOL, "pq_rescan_needed", /*optional=*/true, "(only present when true) P2MR coins of this wallet may be missing: the wallet processed blocks past PQHeight while locked and found a used post-quantum address at the end of its keys, or had no unused key left. Stored in the wallet until a rescan from pq_rescan_from (or earlier) completes with the wallet unlocked. Unlock the wallet and run rescanblockchain pq_rescan_from"},
+                        {RPCResult::Type::NUM, "pq_rescan_from", /*optional=*/true, "(only present with pq_rescan_needed) the block height to rescan from"},
                         {RPCResult::Type::STR, "pq_backup_warning", /*optional=*/true, "(only present with pq_keys) how to back up the post-quantum keys: the seed, listdescriptors and backups made before they were created do not contain them"},
                         {RPCResult::Type::NUM, "pq_keypoolsize", /*optional=*/true, "(only present with pq_keys) how many post-quantum keys are derived ahead, for receiving and change together (see -pqkeypool and keypoolrefill)"},
                         {RPCResult::Type::BOOL, "external_signer", "whether this wallet is configured to use an external signer such as a hardware wallet"},
@@ -157,7 +158,11 @@ static RPCHelpMan getwalletinfo()
     if (const PQScriptPubKeyMan* pq = pwallet->GetPQScriptPubKeyMan(); pq && pq->IsSetUp()) {
         obj.pushKV("pq_keypoolsize", (uint64_t)pq->GetKeyPoolSize());
     }
-    if (pwallet->PQRescanNeeded()) obj.pushKV("pq_rescan_needed", true);
+    if (pwallet->PQRescanNeeded()) {
+        obj.pushKV("pq_rescan_needed", true);
+        const PQScriptPubKeyMan* pq = pwallet->GetPQScriptPubKeyMan();
+        obj.pushKV("pq_rescan_from", pq->RescanFrom().value_or(Params().GetConsensus().PQHeight));
+    }
     obj.pushKV("external_signer", pwallet->IsWalletFlagSet(WALLET_FLAG_EXTERNAL_SIGNER));
     return obj;
 },

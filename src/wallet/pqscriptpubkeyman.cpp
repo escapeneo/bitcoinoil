@@ -318,13 +318,59 @@ void PQScriptPubKeyMan::LoadKeysHash(const uint256& hash)
 bool PQScriptPubKeyMan::RescanNeeded() const
 {
     LOCK(cs_pq);
-    return m_rescan_needed;
+    return m_rescan_needed || m_rescan_from.has_value();
 }
 
-void PQScriptPubKeyMan::ClearRescanNeeded()
+std::optional<int> PQScriptPubKeyMan::RescanFrom() const
+{
+    LOCK(cs_pq);
+    return m_rescan_from;
+}
+
+void PQScriptPubKeyMan::MarkRescanPending(const std::string& reason)
+{
+    LOCK(cs_pq);
+    ++m_rescan_epoch;
+    if (m_rescan_needed) return;
+    m_rescan_needed = true;
+    LogPrintf("WARNING: %s Unlock the wallet and run rescanblockchain: coins on later post-quantum addresses may be missing.\n", reason);
+}
+
+void PQScriptPubKeyMan::RecordRescanIfPending(int height)
+{
+    LOCK(cs_pq);
+    if (!m_rescan_needed) return;
+    if (!m_rescan_from || height < *m_rescan_from) {
+        if (!WalletBatch(m_storage.GetDatabase()).WritePQRescan(height)) {
+            LogPrintf("ERROR: could not record that the wallet needs a rescan from block %d.\n", height);
+            return; // stays pending: tried again at the next block
+        }
+        m_rescan_from = height;
+        LogPrintf("Post-quantum keys: recorded that a rescan from block %d is needed.\n", height);
+    }
+    m_rescan_needed = false;
+}
+
+uint64_t PQScriptPubKeyMan::StartRescan()
 {
     LOCK(cs_pq);
     m_rescan_needed = false;
+    return m_rescan_epoch;
+}
+
+void PQScriptPubKeyMan::FinishRescan(int start_height, uint64_t token)
+{
+    LOCK(cs_pq);
+    if (token != m_rescan_epoch || m_rescan_needed || !m_rescan_from || start_height > *m_rescan_from) return;
+    if (!WalletBatch(m_storage.GetDatabase()).ErasePQRescan()) return;
+    LogPrintf("Post-quantum keys: the rescan from block %d covers the recorded need for a rescan from block %d.\n", start_height, *m_rescan_from);
+    m_rescan_from.reset();
+}
+
+void PQScriptPubKeyMan::LoadRescanFrom(int from_height)
+{
+    LOCK(cs_pq);
+    m_rescan_from = from_height;
 }
 
 std::optional<bilingual_str> PQScriptPubKeyMan::ImportSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change, bool seen_on_chain, std::optional<int> replace_refused_from)
@@ -575,11 +621,10 @@ std::vector<WalletDestination> PQScriptPubKeyMan::MarkUnusedAddresses(const Gene
             LogPrintf("ERROR: could not record that post-quantum address %u/%u was used.\n", account, index);
         }
         m_next[account] = index + 1;
-        if (!TopUp() && m_topup_blocked_by_lock && !m_rescan_needed) {
+        if (!TopUp() && m_topup_blocked_by_lock) {
             // Locked: the keys cannot follow the addresses found in use. Coins on addresses beyond the stored keys
             // are not seen until the wallet is unlocked and rescanned.
-            m_rescan_needed = true;
-            LogPrintf("WARNING: a used post-quantum address was found while the wallet is locked, and no keys after it could be derived. Unlock the wallet and run rescanblockchain: coins on later addresses may be missing.\n");
+            MarkRescanPending("a used post-quantum address was found while the wallet is locked, and no keys after it could be derived.");
         }
         CTxDestination dest;
         if (ExtractDestination(it->first, dest)) result.push_back({dest, account == ACCOUNT_CHANGE});
