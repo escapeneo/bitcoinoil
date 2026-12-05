@@ -2222,6 +2222,15 @@ static RPCHelpMan analyzepsbt()
     }
 
     PSBTAnalysis psbta = AnalyzePSBT(psbtx);
+    // BTCOIL-PQ-001: as in finalizepsbt, a PSBT that spends a classical output can never become a valid transaction
+    // from the switch-off height, signed or not: never report it as ready to finalize or extract.
+    if (psbta.error.empty() && PSBTSpendsClassicalOutput(psbtx)) {
+        const ChainstateManager& chainman = EnsureAnyChainman(request.context);
+        const int next_height{WITH_LOCK(cs_main, return chainman.ActiveChain().Height()) + 1};
+        if (chainman.GetConsensus().IsPQECOff(next_height)) {
+            psbta.SetInvalid("The transaction spends a classical (non-P2MR) output: classical outputs are frozen from the post-quantum switch-off");
+        }
+    }
 
     UniValue result(UniValue::VOBJ);
     UniValue inputs_result(UniValue::VARR);

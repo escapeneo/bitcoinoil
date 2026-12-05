@@ -215,10 +215,16 @@ class PQEdgeTest(BitcoinOilTestFramework):
         finalized = node.finalizepsbt(processed["psbt"])
         assert_equal(finalized["complete"], False)
         assert "frozen" in finalized["error"]
+        analysis = node.analyzepsbt(processed["psbt"])
+        assert_equal(analysis["next"], "creator")
+        assert "frozen" in analysis["error"]
         pq_coin = [u for u in node.listunspent() if self.is_p2mr(node, u["txid"], u["vout"])][0]
         psbt = node.createpsbt([{"txid": pq_coin["txid"], "vout": pq_coin["vout"]}], [{pq: pq_coin["amount"] - RAW_FEE}])
         processed = node.walletprocesspsbt(psbt)
         assert_equal(processed["complete"], True)
+        analysis = node.analyzepsbt(processed["psbt"])
+        assert_equal(analysis["next"], "extractor")
+        assert "error" not in analysis
         finalized = node.finalizepsbt(processed["psbt"])
         assert_equal(finalized["complete"], True)
         assert "error" not in finalized
