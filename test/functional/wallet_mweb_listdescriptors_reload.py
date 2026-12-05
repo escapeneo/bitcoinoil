@@ -12,7 +12,9 @@ descriptor looked up the scan secret in the wallet's keys, did not find it, and
 encrypted wallets alike.
 
 The test checks that:
-  - `listdescriptors true` works after unloadwallet/loadwallet, plain and encrypted
+  - `listdescriptors true` works after unloadwallet/loadwallet, plain and encrypted,
+    and prints the same descriptors before and after the reload
+  - a watch-only MWEB wallet still cannot print private descriptors
   - the private descriptors it prints restore the same wallet (same descriptors, same addresses)
   - a wallet restored from `backupwallet` prints the same descriptors
 """
@@ -56,10 +58,12 @@ class MWEBListDescriptorsReloadTest(BitcoinOilTestFramework):
         wallet = node.get_wallet_rpc("plain")
         public_before = wallet.listdescriptors()
         assert len(mweb_descs(public_before)) == 2
-        wallet.listdescriptors(True)
+        private_before = wallet.listdescriptors(True)
         wallet = self.reload("plain")
         assert_equal(public_before, wallet.listdescriptors())
         private_plain = wallet.listdescriptors(True)
+        # The private export does not change when the wallet is loaded again.
+        assert_equal(private_before, private_plain)
         assert_equal(len(private_plain['descriptors']), len(public_before['descriptors']))
         assert_equal(len(mweb_descs(private_plain)), 2)
 
@@ -68,7 +72,7 @@ class MWEBListDescriptorsReloadTest(BitcoinOilTestFramework):
         wallet = node.get_wallet_rpc("enc")
         wallet.encryptwallet("pass")
         wallet.walletpassphrase("pass", 600)
-        wallet.listdescriptors(True)
+        private_before = wallet.listdescriptors(True)
         public_before = wallet.listdescriptors()
         wallet = self.reload("enc")
         assert_equal(public_before, wallet.listdescriptors())
@@ -76,11 +80,21 @@ class MWEBListDescriptorsReloadTest(BitcoinOilTestFramework):
         wallet.walletpassphrase("pass", 600)
         private_enc = wallet.listdescriptors(True)
         assert_equal(len(private_enc['descriptors']), len(public_before['descriptors']))
-        assert mweb_descs(private_enc)
+        assert_equal(len(mweb_descs(private_enc)), 2)
+        assert_equal(private_before, private_enc)
         # Reloading again prints the same private descriptors.
         wallet = self.reload("enc")
         wallet.walletpassphrase("pass", 600)
         assert_equal(private_enc, wallet.listdescriptors(True))
+
+        self.log.info("A watch-only MWEB wallet still has no private descriptors to print")
+        node.createwallet(wallet_name="watch", disable_private_keys=True, descriptors=True)
+        watch = node.get_wallet_rpc("watch")
+        result = watch.importdescriptors([{'desc': d['desc'], 'timestamp': d['timestamp']} for d in mweb_descs(public_before)])
+        assert all(r['success'] for r in result), result
+        assert_raises_rpc_error(-4, "Can't get descriptor string", watch.listdescriptors, True)
+        watch = self.reload("watch")
+        assert_raises_rpc_error(-4, "Can't get descriptor string", watch.listdescriptors, True)
 
         self.log.info("The private descriptors restore the same wallet")
         node.createwallet(wallet_name="restored", blank=True, descriptors=True)
@@ -101,6 +115,9 @@ class MWEBListDescriptorsReloadTest(BitcoinOilTestFramework):
         assert_equal(original_descs, restored_descs)
         for address_type in ['mweb', 'bech32']:
             assert_equal(wallet.getnewaddress(address_type=address_type), restored.getnewaddress(address_type=address_type))
+            assert_equal(wallet.getrawchangeaddress(address_type=address_type), restored.getrawchangeaddress(address_type=address_type))
+        restored_private = sorted(d['desc'] for d in restored.listdescriptors(True)['descriptors'])
+        assert_equal(sorted(d['desc'] for d in private_enc['descriptors']), restored_private)
 
         self.log.info("backupwallet / restorewallet keep the descriptors")
         backup = os.path.join(self.options.tmpdir, "enc.bak")
