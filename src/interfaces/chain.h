@@ -127,6 +127,10 @@ public:
     //! any blocks)
     virtual std::optional<int> getHeight() = 0;
 
+    //! Height of the best known block header (which can be above the tip, during a sync or after a reorg
+    //! back to a lower tip), nullopt if there is none.
+    virtual std::optional<int> getBestHeaderHeight() = 0;
+
     //! Get block hash. Height must be valid or this function will abort.
     virtual uint256 getBlockHash(int height) = 0;
 

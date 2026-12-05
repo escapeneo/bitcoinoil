@@ -901,6 +901,11 @@ public:
     //! `replace_unused`: from activation on, replace a different secret that was never used (zero counters, no key
     //! seen on chain) anyway; before activation that is done without it.
     std::optional<bilingual_str> ImportPQSecret(const CKeyingMaterial& secret, uint32_t next_receive, uint32_t next_change, bool replace_unused = false);
+    //! True while an unused post-quantum secret may be replaced without asking: the wallet's and the node's
+    //! chain, and the best known header, are below PQHeight and the node is not in initial sync (the network
+    //! may already be past it; after a reorg back below PQHeight it was). From activation on, another copy of
+    //! this wallet may have handed out an address of the secret.
+    bool PQSecretReplaceableWithoutAsking() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! True if the next block is at or after PQHeight: new receive and change addresses must be P2MR.
     bool IsPQActive() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! True if the post-quantum upgrade is scheduled and the next block is at most PQ_PREPARE_BLOCKS before

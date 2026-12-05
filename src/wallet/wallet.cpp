@@ -3514,15 +3514,25 @@ std::optional<bilingual_str> CWallet::ImportPQSecret(const CKeyingMaterial& secr
         SetWalletFlag(WALLET_FLAG_PQ_KEYS);
         pq = &LoadPQScriptPubKeyMan();
     }
-    // ImportSecret replaces an existing (unused) secret only before activation: the wallet's next block and the
-    // node's are below PQHeight, and the node is not in initial sync (the network may be past PQHeight). After that
-    // only with replace_unused: the user states that no copy of this wallet handed out one of its addresses.
+    // ImportSecret replaces an existing (unused) secret only before activation (PQSecretReplaceableWithoutAsking).
+    // After that only with replace_unused: the user states that no copy of this wallet handed out one of its addresses.
     const int pq_height{Params().GetConsensus().PQHeight};
-    const std::optional<int> chain_height{chain().getHeight()};
-    const bool before_activation{!IsPQActive() && (!chain_height || *chain_height + 1 < pq_height) && !chain().isInitialBlockDownload()};
+    const bool before_activation{PQSecretReplaceableWithoutAsking()};
     auto error = pq->ImportSecret(secret, next_receive, next_change, PQKeysSeenOnChain(*pq), before_activation || replace_unused ? std::nullopt : std::optional<int>{pq_height});
     if (!error) WalletLogPrintf("Imported a post-quantum (P2MR) secret.\n");
     return error;
+}
+
+bool CWallet::PQSecretReplaceableWithoutAsking() const
+{
+    AssertLockHeld(cs_wallet);
+    const int pq_height{Params().GetConsensus().PQHeight};
+    const std::optional<int> chain_height{chain().getHeight()};
+    // The best header too: a reorg back below activation does not make it safe again (a copy of this wallet may
+    // have handed out addresses while the chain was past it).
+    const std::optional<int> header_height{chain().getBestHeaderHeight()};
+    return !IsPQActive() && (!chain_height || *chain_height + 1 < pq_height) &&
+           (!header_height || *header_height + 1 < pq_height) && !chain().isInitialBlockDownload();
 }
 
 bool CWallet::IsPQActive() const

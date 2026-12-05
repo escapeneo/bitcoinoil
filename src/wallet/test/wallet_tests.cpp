@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <vector>
 
+#include <chainparams.h>
 #include <interfaces/chain.h>
 #include <key_io.h>
 #include <node/blockstorage.h>
@@ -846,6 +847,33 @@ static size_t CalculateNestedKeyhashInputSize(bool use_max_sig)
     CTxIn tx_in;
     UpdateInput(tx_in, sig_data);
     return (size_t)GetVirtualTransactionInputSize(tx_in);
+}
+
+// BTCOIL-PQ-001: an unused post-quantum secret is replaced without asking only while the chain has never been
+// past activation: a reorg back below PQHeight leaves the best header past it, and another copy of the wallet
+// may have handed out addresses in the meantime.
+BOOST_FIXTURE_TEST_CASE(pq_secret_replaceable_only_below_activation_headers, TestChain100Setup)
+{
+    auto& consensus = const_cast<Consensus::Params&>(Params().GetConsensus());
+    const Consensus::Params saved = consensus;
+    consensus.PQHeight = 200;
+    consensus.PQPhaseAHeight = 300;
+    consensus.PQECOffHeight = 2000;
+    CWallet wallet(m_node.chain.get(), "", CreateDummyWalletDatabase());
+    CBlockIndex* const best_header = WITH_LOCK(cs_main, return m_node.chainman->m_best_header);
+    CBlockIndex ahead;
+    ahead.nHeight = 199; // the next block is the first post-quantum one
+    {
+        LOCK(wallet.cs_wallet);
+        BOOST_REQUIRE(!m_node.chain->isInitialBlockDownload());
+        BOOST_CHECK(wallet.PQSecretReplaceableWithoutAsking()); // tip and headers at 100
+        WITH_LOCK(cs_main, m_node.chainman->m_best_header = &ahead);
+        BOOST_CHECK(!wallet.PQSecretReplaceableWithoutAsking());
+        ahead.nHeight = 198;
+        BOOST_CHECK(wallet.PQSecretReplaceableWithoutAsking());
+        WITH_LOCK(cs_main, m_node.chainman->m_best_header = best_header);
+    }
+    consensus = saved;
 }
 
 BOOST_FIXTURE_TEST_CASE(dummy_input_size_test, TestChain100Setup)
