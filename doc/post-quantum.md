@@ -223,6 +223,13 @@ are removed.
 
 ## Miners and pools
 
+- **Upgrade before the guard window starts (PQHeight - 720), not before
+  PQHeight.** v25.3.3 relays and mines payments to witness v2 outputs. From the
+  first block of the guard window a block with such an output is invalid
+  (`pq-output-premature`), so anyone can make a pool that still runs v25.3.3
+  mine blocks that the upgraded network rejects, at the cost of one transaction
+  per block. This release keeps such payments out of its mempool, so its own
+  blocks never contain one.
 - **Switch the payout to a P2MR address before Phase A.** From Phase A a block
   whose coinbase pays a classical script is invalid. Below PQHeight a P2MR
   payout is refused, and inside the guard window it makes the block invalid.
@@ -259,6 +266,26 @@ are removed.
   PQHeight and pays P2MR addresses.
   A found block is always submitted, whatever address it pays. No wallet lock
   is held while a block is built or submitted.
+- **A locked wallet has a limited supply of post-quantum addresses.** Post-quantum
+  keys can only be derived from the secret, so a locked wallet hands out the
+  addresses derived ahead the last time it was unlocked: `-pqkeypool` of them
+  (default 100), where a classical descriptor wallet derives new addresses
+  without limit while locked. `getauxblock` uses one for each block found.
+  When fewer than 10 are left it returns a `warning` and logs it; when none is
+  left it fails with error -12 (`no post-quantum addresses left`), and from
+  Phase A, where there is no classical fallback, the pool mines no BitcoinOil
+  block until the wallet is unlocked. Every `walletpassphrase` derives the
+  missing keys again. Start the node with a `-pqkeypool` that covers the blocks
+  you expect to find between two unlocks (each key takes about 56 ms to derive,
+  for receiving and for change), watch `pq_keypoolsize` in `getwalletinfo`, or
+  use `createauxblock` with a fixed P2MR address. A wallet that ran out while
+  locked also reports `pq_rescan_needed` (see "Wallet users").
+- **Payouts to miners.** From Phase A a payment with one classical output is
+  refused as a whole: a `sendmany` batch with a single classical miner address
+  fails for every miner in it. `validateaddress` still reports classical
+  addresses as valid. Have miners register `btco1z...` addresses before Phase A,
+  and leave balances owed to classical addresses out of the batch until their
+  owners do.
   `getauxblock` keeps its payout address until the coinbase of a connected
   block pays it, also when its template is submitted with `submitauxblock`;
   an unrelated block does not use up the address.
@@ -269,6 +296,11 @@ are removed.
 ## Exchanges and services
 
 - Upgrade before the guard window starts.
+- A wallet that stays locked hands out at most `-pqkeypool` (default 100) new
+  post-quantum addresses between two unlocks; `getnewaddress` then fails with
+  `no post-quantum addresses left` until the next `walletpassphrase`. A service
+  that creates a deposit address per customer from a locked wallet must raise
+  `-pqkeypool` or unlock the wallet regularly (see "Miners and pools").
 - Accept withdrawals to bech32m witness v2 addresses after activation; from
   Phase A withdrawals can only go to them.
 - Move hot and cold wallet balances before the switch-off; cold storage needs
@@ -363,6 +395,11 @@ not relayed.
   are not restricted.
 - **A backup made before the first post-quantum key cannot restore P2MR
   coins.** Back up again after it, or keep `exportpqsecret`.
+- **A wallet with post-quantum keys does not open in v25.3.3 or older.** Those
+  releases refuse it with `Wallet corrupted`. The file is not damaged: the
+  wallet carries a flag that keeps software without the post-quantum records
+  from using it. Open it with this release. The block database can be read by
+  both.
 - **The Qt PSBT dialog** does not judge PSBTs against the switch-off; the
   broadcast still fails with the consensus error.
 - **Legacy (BDB) wallets** are not tested: this build has no BDB.

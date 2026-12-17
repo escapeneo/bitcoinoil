@@ -93,6 +93,9 @@ Wallet
   P2MR output below 6,198 satoshis is dust at the default relay fee.
   Consolidate when fees are low and avoid many small outputs.
 - Wallets without private keys cannot create post-quantum keys.
+- A wallet with post-quantum keys does not open in v25.3.3 or older: those
+  releases report `Wallet corrupted`. The file is not damaged; open it with
+  this release.
 
 Multisig, scripts and timelocks
 -------------------------------
@@ -109,6 +112,10 @@ before the switch-off.
 Mining and pools
 ----------------
 
+- Miners and pools must upgrade before the guard window starts (PQHeight -
+  720), not before PQHeight: v25.3.3 relays and mines payments to witness v2
+  outputs, and from the first block of the guard window a block with one is
+  invalid.
 - `getblocktemplate`, `getauxblock` and `createauxblock` follow the stage of
   the block being built. `createauxblock` refuses a P2MR payout below
   PQHeight and a classical one from Phase A. `getblocktemplate` reports the
@@ -119,6 +126,12 @@ Mining and pools
   not done. Without post-quantum keys it pays a classical address of the same
   wallet from PQHeight until Phase A, and from Phase A it fails with
   instructions, because a classical payout is then invalid.
+- A locked wallet hands out only the post-quantum addresses derived ahead when
+  it was last unlocked (`-pqkeypool`, default 100); a classical descriptor
+  wallet has no such limit. `getauxblock` uses one per block found, warns when
+  fewer than 10 are left and fails when none is left. Unlock the wallet in
+  time, raise `-pqkeypool`, or use `createauxblock` with a fixed P2MR address.
+  The same limit applies to `getnewaddress` in a locked wallet.
 - `getauxblock` and `createauxblock` renew their work after one ASERT
   half-life where that is shorter than 20 minutes (testnet: 2 minutes).
   Mainnet keeps 20 minutes. Work handed out before can still be submitted
