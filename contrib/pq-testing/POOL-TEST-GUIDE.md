@@ -31,6 +31,15 @@ Other things to check:
 - **Signing payouts with your own code** instead of the node wallet: see [doc/p2mr-signing.md](../../doc/p2mr-signing.md) for the exact format and test vectors.
 - **MWEB is paused at PQHeight.** If the pool wallet holds MWEB coins, move them out before EC-off; after PQHeight they can only go to a `btco1z…` address.
 
+## Practical notes for pool operators
+
+- **Set the `btco1z…` payout before Phase A.** From Phase A `createauxblock <old address>` fails with error code **-5**: `From block N every coinbase output must be post-quantum (P2MR): this payout address is not. Use a P2MR (btco1z...) payout address.` The pool then has no work for BTCO until the address is changed. Below PQHeight a `btco1z…` payout is refused, also with -5.
+- **The share rate sets the pace of a test.** With merge mining, each share that meets the BTCO target gives at most one BTCO block. On a test port, use a low share difficulty: with a high one, few shares arrive and blocks come slowly, however low the BTCO difficulty is.
+- **Work and timestamps.** `createauxblock` and `getauxblock` return the same work until the tip changes or the work is 20 minutes old (testnet: 2 minutes, one ASERT half-life), then new work with a current timestamp. Work handed out before can be submitted until the tip changes. Poll at least every few seconds and rebuild the parent job when the hash changes. Do not cache the work longer on the pool side: a block with an old timestamp makes the next block harder than it should be.
+- **One BTCO chain per merged-mining tree.** Mainnet, testnet and regtest all use chain ID 2828 (0x0B0C), so they take the same slot in the merkle tree of the parent coinbase, whatever its size. Do not merge-mine BTCO mainnet and a BTCO test chain from the same parent job: use a separate port or stratum instance for the test.
+- **Fees for large payouts and sweeps.** A `btco1z…` input is about 2,023 vB, and a transaction holds at most 49 of them (400,000 weight units). Nodes relay, and by default mine, from 1 sat/vB (`-minrelaytxfee` and `-blockmintxfee`, both 0.00001 BTCO/kvB): at least 2,023 sat (0.00002023 BTCO) per input, about 0.001 BTCO for a full 49-input transaction. A transaction that pays less than the `-blockmintxfee` of the pools finding the blocks stays in the mempool. If you raise `-blockmintxfee` on the pool node, your own sweeps must pay that rate too.
+- **Signing and verifying times** (Apple M2 Ultra, one thread, node wallet): signing takes 0.2–0.5 s per input, so a 49-input transaction takes 10–25 s; set the RPC timeout of the payout script accordingly. Verifying takes about 0.4 ms per input, about 0.2 s for a block full of post-quantum inputs (about 490). Your own signer can sign the inputs in parallel, since each input is signed on its own: an independent signer using all cores measured 25–108 ms per input to sign and 0.15–0.40 ms to verify.
+
 On regtest all three stages are shortened to a few blocks, so you can see everything in minutes.
 
 ## Step 1: build (separate folder, separate binaries)

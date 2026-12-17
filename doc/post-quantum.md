@@ -231,7 +231,21 @@ are removed.
   `pq_coinbase_must_be_p2mr`.
 - `getauxblock` and `createauxblock` follow the stage of the block being built.
   `createauxblock` refuses a P2MR payout below PQHeight and a classical one from
-  Phase A.
+  Phase A, with error code -5 and a message that names the height.
+- `getauxblock` and `createauxblock` return the same work until the tip
+  changes or the work is 20 minutes old, then new work with a current
+  timestamp. Where the ASERT half-life is shorter than 20 minutes (testnet:
+  2 minutes) the work is renewed after one half-life, never more often than
+  the block interval. Work handed out before can be submitted until the tip
+  changes. Pools should not cache it longer: an old timestamp makes the next
+  block harder than it should be.
+- Mainnet, testnet and regtest share the AuxPoW chain ID 2828 (0x0B0C), and so
+  the same slot in a merged-mining tree. A pool must not mine two of them from
+  the same parent job.
+- A P2MR input is about 2,023 vB; a standard transaction holds at most 49.
+  Nodes relay and, by default, mine from 1 sat/vB (`-minrelaytxfee` and
+  `-blockmintxfee`, 0.00001 BTCO/kvB), which is 2,023 satoshis per input. A
+  sweep that pays less than a pool's `-blockmintxfee` waits in the mempool.
 - **Pools that mine to a locked wallet with `getauxblock`:** before PQHeight,
   unlock the wallet once and run `keypoolrefill`. This creates the post-quantum
   keys so that the wallet can pay to them while locked. From 2,016 blocks
@@ -361,7 +375,10 @@ not relayed.
 Testnet is a private network for the pool and node rehearsal; it has no seeds
 and restarts from genesis for each rehearsal. It rehearses the rules, not
 mainnet's timing: 1-minute blocks and a 2-minute ASERT half-life, so that the
-whole rehearsal, genesis to switch-off, takes about 2 hours 15 minutes. Its
+whole rehearsal, genesis to switch-off, takes about 2 hours 15 minutes. From
+the ASERT height there are no minimum-difficulty blocks: if hashrate leaves,
+the next block keeps its difficulty until it is found, and the difficulty then
+halves for every 2 minutes it took. Its
 schedule is fixed in the code, not by options: guard window from block 1,
 PQHeight 180, Phase A 190, switch-off 295. Testnet requires only 5 blocks after
 the last classical coinbase matures (block 189 matures at 289) instead of

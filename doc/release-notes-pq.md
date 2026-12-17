@@ -119,6 +119,10 @@ Mining and pools
   not done. Without post-quantum keys it pays a classical address of the same
   wallet from PQHeight until Phase A, and from Phase A it fails with
   instructions, because a classical payout is then invalid.
+- `getauxblock` and `createauxblock` renew their work after one ASERT
+  half-life where that is shorter than 20 minutes (testnet: 2 minutes).
+  Mainnet keeps 20 minutes. Work handed out before can still be submitted
+  until the tip changes.
 
 Raw transactions and PSBT
 -------------------------
