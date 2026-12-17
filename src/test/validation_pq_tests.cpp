@@ -476,15 +476,28 @@ BOOST_AUTO_TEST_CASE(pq_schedule_sanity)
     // The live networks pass the check (it is also asserted when their parameters are built).
     BOOST_CHECK(CChainParams::Main()->GetConsensus().IsPQScheduleSane(COINBASE_MATURITY));
     BOOST_CHECK(CChainParams::TestNet()->GetConsensus().IsPQScheduleSane(COINBASE_MATURITY));
-    // Mainnet has no height yet and keeps the full migration gap. Testnet carries the rehearsal schedule:
-    // past ASERT and MWEB, the guard window over the whole run-up, and the switch-off as early as its
-    // 5-block gap after maturity allows.
+    // Mainnet keeps the full migration gap. Until the release that sets its height, no stage is scheduled.
+    // That release changes only CMainParams, so this test must hold before and after: once PQHeight is
+    // set, the other two stages follow it by the announced delays, the height is a round one, and the
+    // guard window starts after the ASERT/MWEB and AuxPoW forks.
+    // Testnet carries the rehearsal schedule: past ASERT and MWEB, the guard window over the whole run-up,
+    // and the switch-off as early as its 5-block gap after maturity allows.
     const auto main_params{CChainParams::Main()};
     const Consensus::Params& main{main_params->GetConsensus()};
-    BOOST_CHECK_EQUAL(main.PQHeight, std::numeric_limits<int>::max());
-    BOOST_CHECK_EQUAL(main.PQPhaseAHeight, std::numeric_limits<int>::max());
-    BOOST_CHECK_EQUAL(main.PQECOffHeight, std::numeric_limits<int>::max());
     BOOST_CHECK_EQUAL(main.nPQMinBlocksAfterMaturity, Consensus::Params::PQ_MIN_BLOCKS_AFTER_MATURITY);
+    if (main.PQHeight == std::numeric_limits<int>::max()) {
+        BOOST_CHECK_EQUAL(main.PQPhaseAHeight, std::numeric_limits<int>::max());
+        BOOST_CHECK_EQUAL(main.PQECOffHeight, std::numeric_limits<int>::max());
+        BOOST_CHECK_EQUAL(main.PQFirstRuleHeight(), std::numeric_limits<int>::max());
+    } else {
+        BOOST_CHECK_EQUAL(main.PQPhaseAHeight, main.PQHeight + Consensus::Params::PQ_DEFAULT_PHASE_A_DELAY);
+        BOOST_CHECK_EQUAL(main.PQECOffHeight, main.PQHeight + Consensus::Params::PQ_DEFAULT_EC_OFF_DELAY);
+        BOOST_CHECK_EQUAL(main.PQHeight % 100, 0);
+        BOOST_CHECK_EQUAL(main.PQFirstRuleHeight(), main.PQHeight - Consensus::Params::PQ_PRE_ACTIVATION_GUARD);
+        BOOST_CHECK_GT(main.PQFirstRuleHeight(), main.MWEBHeight);
+        BOOST_CHECK_GT(main.PQFirstRuleHeight(), main.nAsertHeight);
+        BOOST_CHECK_GT(main.PQFirstRuleHeight(), main.nAuxpowStartHeight);
+    }
     const auto test_params{CChainParams::TestNet()};
     const Consensus::Params& test{test_params->GetConsensus()};
     BOOST_CHECK_EQUAL(test.PQHeight, 180);
