@@ -43,9 +43,21 @@ block and to every block after it. On mainnet the schedule will be:
 | Phase A (`pq_phase_a`) | PQHeight + 2,016 (about 8 days) | Every new output must be P2MR (or `OP_RETURN`, the witness commitment, or the MWEB HogAddr). This includes the block reward |
 | Classical switch-off (`pq_ec_off`) | PQHeight + 13,440 (about 8 weeks, 56 days of 240 blocks) | Every secp256k1 signature check fails. The MWEB block must be empty |
 
-PQHeight itself is planned for about 6 days (1,440 blocks) after the release
-that sets it, so the guard window starts about 3 days after the release.
-Miners, pools and exchanges should upgrade within those 3 days.
+The mainnet heights chosen for the release that activates the upgrade:
+
+| Stage | Mainnet height | Expected (UTC, at 6-minute blocks) |
+|---|---|---|
+| Guard window starts | 164,280 | about 21 December 2026 |
+| Activation (PQHeight) | 165,000 | about 24 December 2026 |
+| Phase A | 167,016 | about 2 January 2027 |
+| Classical switch-off | 178,440 | about 18 February 2027 |
+
+The dates are estimates from block 163,321 on 17 December 2026; only the
+heights count. The build described by this document does not contain them yet
+(see "Status" above): they are in force only in the release whose
+`getdeploymentinfo` reports them. The guard window starts only a few days
+after that release: miners, pools and exchanges must upgrade before block
+164,280.
 
 - **Before activation** a witness v2 output is spendable by anyone. Wallets
   start paying to P2MR when the next block is PQHeight. The guard window means

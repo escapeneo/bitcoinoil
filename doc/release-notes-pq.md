@@ -18,9 +18,18 @@ not mainnet's timing (see `contrib/pq-testing/TESTNET-REHEARSAL.md`).
 The one difference is a relay policy (see "Relay policy"). The upgrade can be
 tried on regtest with `-pqheight`, `-pqphaseadelay` and `-pqecoffdelay`, or
 with `contrib/pq-testing/pq-regtest-walkthrough.sh`. A later release will set
-the heights; PQHeight is planned for about 6 days (1,440 blocks) after that
-release, so the guard window starts about 3 days after it: miners, pools and
-exchanges should upgrade within those 3 days.
+the heights. The heights chosen for mainnet:
+
+| Stage | Mainnet height | Expected (UTC, at 6-minute blocks) |
+|---|---|---|
+| Guard window starts | 164,280 | about 21 December 2026 |
+| Activation (PQHeight) | 165,000 | about 24 December 2026 |
+| Phase A | 167,016 | about 2 January 2027 |
+| Classical switch-off | 178,440 | about 18 February 2027 |
+
+The dates are estimates from block 163,321 on 17 December 2026; only the
+heights count. Miners, pools and exchanges must upgrade before block
+164,280, where the guard window starts.
 
 New output type
 ---------------
