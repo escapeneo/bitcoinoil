@@ -36,6 +36,17 @@ std::vector<uint256> BlockMerkleBranch (const CBlock& block, uint32_t position);
    the test-suite name works with grep as done in the Makefile.  */
 BOOST_AUTO_TEST_SUITE(auxpow_tests)
 
+BOOST_FIXTURE_TEST_CASE(testnet_chain_id_apart_from_mainnet, BasicTestingSetup)
+{
+  // A pool merge-mining both chains needs them in different slots of the tree:
+  // ids that differ in the lowest bit differ modulo every power of two.
+  const int32_t main_id{CChainParams::Main()->GetConsensus().nAuxpowChainId};
+  const int32_t test_id{CChainParams::TestNet()->GetConsensus().nAuxpowChainId};
+  BOOST_CHECK_EQUAL(main_id, 0x0B0C);
+  BOOST_CHECK_EQUAL(test_id, 0x0B0D);
+  BOOST_CHECK_EQUAL((main_id ^ test_id) & 1, 1);
+}
+
 BOOST_FIXTURE_TEST_CASE(mainnet_activation_height, BasicTestingSetup)
 {
   const auto main = CChainParams::Main();

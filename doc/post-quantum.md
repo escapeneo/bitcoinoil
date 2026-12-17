@@ -239,9 +239,9 @@ are removed.
   the block interval. Work handed out before can be submitted until the tip
   changes. Pools should not cache it longer: an old timestamp makes the next
   block harder than it should be.
-- Mainnet, testnet and regtest share the AuxPoW chain ID 2828 (0x0B0C), and so
-  the same slot in a merged-mining tree. A pool must not mine two of them from
-  the same parent job.
+- The AuxPoW chain ID is 2828 (0x0B0C) on mainnet and regtest and 2829
+  (0x0B0D) on testnet. A pool can merge-mine mainnet and testnet from the same
+  parent job: being odd, the testnet ID never takes the mainnet slot.
 - A P2MR input is about 2,023 vB; a standard transaction holds at most 49.
   Nodes relay and, by default, mine from 1 sat/vB (`-minrelaytxfee` and
   `-blockmintxfee`, 0.00001 BTCO/kvB), which is 2,023 satoshis per input. A

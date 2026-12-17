@@ -244,7 +244,9 @@ public:
         consensus.nMinimumChainWork = uint256S("0x0000000000000000000000000000000000000000000000000000000000100010");
         consensus.defaultAssumeValid = uint256S("0x00000000f130184486dad044d14fff1d39665f09551dfafccd5a8f938c05df57"); 
 
-        consensus.nAuxpowChainId = 0x0B0C;
+        // Not mainnet's 0x0B0C: a pool that merge-mines BTCO mainnet can carry testnet in the same parent job.
+        // Odd, so it never takes mainnet's slot in a merged-mining tree of any size.
+        consensus.nAuxpowChainId = 0x0B0D;
         consensus.nAuxpowStartHeight = 0;
         consensus.fStrictChainId = true;
         consensus.nLegacyBlocksBefore = -1;

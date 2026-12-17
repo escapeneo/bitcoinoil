@@ -64,7 +64,7 @@ Minutes after block 109, for pools merge-mining with about 5 PH/s in total (simu
 ## If blocks slow down
 
 - **Use a low share difficulty on the test port.** Each share that meets the testnet target gives at most one testnet block, so the share rate limits the block rate. With 1-minute blocks you need many shares per minute.
-- **Keep the test apart from BTCO mainnet.** Testnet and mainnet both use chain ID 2828 (0x0B0C) and so the same slot in the merged-mining tree: a parent job can carry only one of them. Use a separate port or stratum instance.
+- **Mainnet and testnet together.** Testnet uses its own chain ID 2829 (0x0B0D); mainnet uses 2828 (0x0B0C). A pool can merge-mine both from the same parent job.
 - **Testnet has no minimum-difficulty blocks.** Under ASERT the difficulty of the next block is fixed by the tip. If hashrate leaves, the next block keeps its difficulty until someone finds it; after that the difficulty halves for every 2 minutes that block took, so one slow block is followed by fast ones. If the hashrate falls by a factor of 100, that one block takes about 100 minutes. Tell the coordinator before you take hashrate away.
 - **Work is renewed every 2 minutes on testnet** while the tip does not change (mainnet: 20 minutes), so that a block found late carries a recent timestamp. Work handed out before stays valid until the tip changes. Do not cache `createauxblock`/`getauxblock` results longer on the pool side.
 
