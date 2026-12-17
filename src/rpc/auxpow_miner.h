@@ -38,6 +38,14 @@ void CheckPQCoinbaseScript (const Consensus::Params& params, int height,
                             const CScript& scriptPubKey);
 
 /**
+ * The age in seconds after which the auxpow mining RPCs renew the work for a
+ * block of the given height while the tip does not change:  20 minutes, or
+ * less where the ASERT half-life is shorter than that (never less than the
+ * block interval).  RPC behaviour only, not a consensus rule.
+ */
+int64_t AuxWorkMaxAge (const Consensus::Params& params, int height);
+
+/**
  * This class holds "global" state used to construct blocks for the auxpow
  * mining RPCs and the map of already constructed blocks to look them up
  * in the submitauxblock RPC.

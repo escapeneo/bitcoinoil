@@ -18,6 +18,7 @@
 #include <util/time.h>
 #include <validation.h>
 
+#include <algorithm>
 #include <cassert>
 
 namespace
@@ -60,6 +61,20 @@ void auxMiningCheck(const node::NodeContext& node)
 
 }  // anonymous namespace
 
+int64_t
+AuxWorkMaxAge (const Consensus::Params& params, const int height)
+{
+  if (!params.IsAsertEnabled (height))
+    return AUX_WORK_MAX_AGE;
+  /* An old timestamp is worth 2^(age / half-life) to ASERT.  With mainnet's
+     2-hour half-life 20 minutes are 12%.  Where the half-life is short
+     (testnet: 2 minutes) 20 minutes would be a factor of 1024, so the age is
+     limited to one half-life there (a factor of 2).  Never below the block
+     interval:  at that pace the work changes with every new tip anyway.  */
+  return std::min (AUX_WORK_MAX_AGE,
+                   std::max (params.nAsertHalfLife, params.nPowTargetSpacing));
+}
+
 void
 CheckPQCoinbaseScript (const Consensus::Params& params, const int height,
                        const CScript& scriptPubKey)
@@ -100,7 +115,10 @@ AuxpowMiner::getCurrentBlock (const ChainstateManager& chainman,
       {
         /* The age is negative if the clock was set back.  */
         const int64_t age = GetTime () - iter->second.time;
-        if (age >= 0 && age <= AUX_WORK_MAX_AGE)
+        const int64_t maxAge
+            = AuxWorkMaxAge (Params ().GetConsensus (),
+                             chainman.ActiveHeight () + 1);
+        if (age >= 0 && age <= maxAge)
           pblockCur = iter->second.pblock;
       }
 

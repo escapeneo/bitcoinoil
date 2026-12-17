@@ -5,6 +5,7 @@
 #include <chain.h>
 #include <chainparams.h>
 #include <pow.h>
+#include <rpc/auxpow_miner.h>
 #include <test/asert_vectors.h>
 #include <test/util/random.h>
 #include <test/util/setup_common.h>
@@ -385,6 +386,34 @@ BOOST_AUTO_TEST_CASE(testnet_asert_ramp)
         BOOST_CHECK_GE(interval[consensus.PQHeight], 45);
         BOOST_CHECK_LE(interval[consensus.PQHeight], 75);
     }
+}
+
+/** The age after which createauxblock and getauxblock renew their work. */
+BOOST_AUTO_TEST_CASE(aux_work_max_age)
+{
+    // Mainnet: 20 minutes before and after ASERT (half-life 2 hours).
+    const auto main = CreateChainParams(*m_node.args, CBaseChainParams::MAIN);
+    BOOST_CHECK_EQUAL(AuxWorkMaxAge(main->GetConsensus(), main->GetConsensus().nAsertHeight - 1), 20 * 60);
+    BOOST_CHECK_EQUAL(AuxWorkMaxAge(main->GetConsensus(), main->GetConsensus().nAsertHeight), 20 * 60);
+    BOOST_CHECK_EQUAL(AuxWorkMaxAge(main->GetConsensus(), 10000000), 20 * 60);
+
+    // Testnet: one half-life (2 minutes) from ASERT on.
+    const auto test = CreateChainParams(*m_node.args, CBaseChainParams::TESTNET);
+    BOOST_CHECK_EQUAL(AuxWorkMaxAge(test->GetConsensus(), 109), 20 * 60);
+    BOOST_CHECK_EQUAL(AuxWorkMaxAge(test->GetConsensus(), 110), 2 * 60);
+
+    // Never more than 20 minutes, never less than the block interval.
+    Consensus::Params params{main->GetConsensus()};
+    params.nAsertHeight = 1;
+    params.nPowTargetSpacing = 360;
+    for (const auto& [half_life, expected] : {std::pair{1, 360}, std::pair{360, 360}, std::pair{361, 361}, std::pair{1199, 1199},
+                                              std::pair{1200, 1200}, std::pair{7200, 1200}, std::pair{172800, 1200}}) {
+        params.nAsertHalfLife = half_life;
+        BOOST_CHECK_EQUAL(AuxWorkMaxAge(params, 1), expected);
+    }
+    params.nPowTargetSpacing = 3600; // a block interval above 20 minutes does not raise the limit
+    params.nAsertHalfLife = 60;
+    BOOST_CHECK_EQUAL(AuxWorkMaxAge(params, 1), 20 * 60);
 }
 
 BOOST_AUTO_TEST_CASE(ChainParams_MAIN_sanity)
