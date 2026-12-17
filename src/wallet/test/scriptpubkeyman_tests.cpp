@@ -75,6 +75,25 @@ BOOST_AUTO_TEST_CASE(FailedDescriptorReservationDoesNotReturnUsedAddress)
 
 // BTCOIL-PQ-001: the post-quantum secret is random, never derived from the master key. Two wallets with the same
 // master key get different secrets (the master public key is not secret against a quantum attacker).
+// A legacy wallet file can hold post-quantum records and no key or key pool record (a blank wallet with an
+// imported secret and a watched script, for example). Its post-quantum records are then read first: the legacy
+// manager must still be created for the records that follow.
+BOOST_AUTO_TEST_CASE(PQManagerDoesNotBlockLegacyManager)
+{
+    CWallet wallet(m_node.chain.get(), "", CreateDummyWalletDatabase());
+    LOCK(wallet.cs_wallet);
+    wallet.LoadPQScriptPubKeyMan();
+    BOOST_REQUIRE(wallet.GetPQScriptPubKeyMan());
+    BOOST_CHECK(!wallet.GetLegacyScriptPubKeyMan());
+    LegacyScriptPubKeyMan* legacy = wallet.GetOrCreateLegacyScriptPubKeyMan();
+    BOOST_REQUIRE(legacy);
+    BOOST_CHECK(wallet.IsLegacy());
+    BOOST_CHECK(wallet.GetPQScriptPubKeyMan());
+    BOOST_CHECK_EQUAL(wallet.GetAllScriptPubKeyMans().size(), 2U);
+    // A second call returns the same manager.
+    BOOST_CHECK(wallet.GetOrCreateLegacyScriptPubKeyMan() == legacy);
+}
+
 BOOST_AUTO_TEST_CASE(PQSecretIndependentOfMaster)
 {
     CExtKey master;

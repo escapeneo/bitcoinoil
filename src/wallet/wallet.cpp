@@ -4820,7 +4820,11 @@ LegacyScriptPubKeyMan* CWallet::GetOrCreateLegacyScriptPubKeyMan()
 
 void CWallet::SetupLegacyScriptPubKeyMan()
 {
-    if (!m_internal_spk_managers.empty() || !m_external_spk_managers.empty() || !m_spk_managers.empty() || IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
+    // BTCOIL-PQ-001: the post-quantum manager does not count. It is loaded before the legacy records of a
+    // wallet file that has no key or key pool record (they sort first), and must not keep the legacy manager
+    // from being created: its callers use it without a check.
+    const bool only_pq_manager{m_spk_managers.size() == 1 && GetPQScriptPubKeyMan() != nullptr};
+    if (!m_internal_spk_managers.empty() || !m_external_spk_managers.empty() || (!m_spk_managers.empty() && !only_pq_manager) || IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
         return;
     }
 
