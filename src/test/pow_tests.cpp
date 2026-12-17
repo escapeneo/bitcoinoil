@@ -388,6 +388,68 @@ BOOST_AUTO_TEST_CASE(testnet_asert_ramp)
     }
 }
 
+/** Testnet after a drop in hashrate. The classical testnet rule (a block more than two intervals late may have the
+ *  minimum difficulty) is not part of ASERT: the target of the next block follows from the tip alone, whatever
+ *  the time of the new block. So the first block after the drop keeps its difficulty for as long as it takes to
+ *  find; every 2 minutes it took double the target of the block after it. */
+BOOST_AUTO_TEST_CASE(testnet_asert_after_hashrate_drop)
+{
+    const auto chainParams = CreateChainParams(*m_node.args, CBaseChainParams::TESTNET);
+    const Consensus::Params& consensus{chainParams->GetConsensus()};
+    BOOST_CHECK(consensus.fPowAllowMinDifficultyBlocks);
+    const arith_uint256 pow_limit{UintToArith256(consensus.powLimit)};
+    const uint32_t limit_bits{pow_limit.GetCompact()};
+    const int64_t T{consensus.nPowTargetSpacing};
+
+    // Blocks 0 to 109 at minimum difficulty, then 2^24 times the minimum hashrate until the difficulty has settled.
+    AsertChain chain;
+    int64_t t{1765000000};
+    chain.Add(t, limit_bits);
+    CBlockHeader header;
+    for (int h = 1; h <= 200; ++h) {
+        const CBlockIndex* tip{chain.blocks.back().get()};
+        header.nTime = tip->GetBlockTime() + 1;
+        const uint32_t bits{GetNextWorkRequired(tip, &header, consensus)};
+        arith_uint256 target;
+        target.SetCompact(bits);
+        const double solve{T * (pow_limit.getdouble() / target.getdouble()) / std::ldexp(1.0, 24)};
+        chain.Add(t += std::max<int64_t>(1, std::llround(solve)), bits);
+    }
+    const CBlockIndex* tip{chain.blocks.back().get()};
+    arith_uint256 settled;
+    settled.SetCompact(GetNextWorkRequired(tip, &header, consensus));
+    BOOST_CHECK(settled < (pow_limit >> 20));
+
+    // No minimum-difficulty block, however late the new block is.
+    for (const int64_t late : {T, 2 * T + 1, 20 * T, 24 * 60 * T}) {
+        header.nTime = tip->GetBlockTime() + late;
+        BOOST_CHECK_EQUAL(GetNextWorkRequired(tip, &header, consensus), settled.GetCompact());
+        BOOST_CHECK_EQUAL(GetNextWorkRequired(tip, &header, consensus), GetNextASERTWorkRequired(tip, consensus));
+    }
+
+    // The block after a late one: one doubling of the target per half-life (2 minutes) of delay.
+    const auto after_delay = [&](int64_t delay) {
+        CBlockIndex late;
+        late.pprev = const_cast<CBlockIndex*>(tip);
+        late.nHeight = tip->nHeight + 1;
+        late.nTime = tip->GetBlockTime() + delay;
+        late.nBits = settled.GetCompact();
+        late.BuildSkip();
+        arith_uint256 target;
+        target.SetCompact(GetNextWorkRequired(&late, &header, consensus));
+        return target;
+    };
+    const arith_uint256 on_time{after_delay(T)};
+    // 10 minutes late: 5 doublings. 20 minutes late: 10 doublings.
+    BOOST_CHECK(after_delay(T + 600) > on_time * 31 && after_delay(T + 600) < on_time * 33);
+    BOOST_CHECK(after_delay(T + 1200) > on_time * 1023 && after_delay(T + 1200) < on_time * 1025);
+    // Two hours late: back at the minimum difficulty.
+    BOOST_CHECK_EQUAL(after_delay(T + 7200).GetCompact(), limit_bits);
+    // Work of the age that the merge-mining RPCs allow at most (one half-life here) costs one doubling;
+    // 20 minutes, as on mainnet, would cost ten.
+    BOOST_CHECK_EQUAL(AuxWorkMaxAge(consensus, tip->nHeight + 1), consensus.nAsertHalfLife);
+}
+
 /** The age after which createauxblock and getauxblock renew their work. */
 BOOST_AUTO_TEST_CASE(aux_work_max_age)
 {
