@@ -460,13 +460,13 @@ BOOST_AUTO_TEST_CASE(pq_schedule_sanity)
     p.PQPhaseAHeight = 2000;
     p.PQECOffHeight = std::numeric_limits<int>::max(); // no switch-off scheduled
     BOOST_CHECK(p.IsPQScheduleSane(COINBASE_MATURITY));
-    // The mainnet plan: Phase A 2,016 and the switch-off 6,720 blocks after PQHeight.
+    // The mainnet plan: Phase A 2,016 and the switch-off 13,440 blocks after PQHeight.
     p.PQHeight = 500000;
     p.PQPhaseAHeight = 500000 + 2016;
-    p.PQECOffHeight = 500000 + 6720;
+    p.PQECOffHeight = 500000 + 13440;
     BOOST_CHECK(p.IsPQScheduleSane(COINBASE_MATURITY));
     BOOST_CHECK_EQUAL(Consensus::Params::PQ_DEFAULT_PHASE_A_DELAY, 2016);
-    BOOST_CHECK_EQUAL(Consensus::Params::PQ_DEFAULT_EC_OFF_DELAY, 6720);
+    BOOST_CHECK_EQUAL(Consensus::Params::PQ_DEFAULT_EC_OFF_DELAY, 13440);
     BOOST_CHECK_EQUAL(Consensus::Params::PQ_PRE_ACTIVATION_GUARD, 720);
     // The default delays from any PQHeight at or past segwit give a sane schedule, with room to spare.
     p.PQPhaseAHeight = p.PQHeight + Consensus::Params::PQ_DEFAULT_PHASE_A_DELAY;

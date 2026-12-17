@@ -535,7 +535,7 @@ public:
         consensus.nAsertHeight = opts.asert_height.value_or(Consensus::ASERT_DISABLED);
         consensus.MWEBHeight = opts.mweb_height.value_or(std::numeric_limits<int>::max());
         if (opts.pq_height) {
-            // Mainnet plan: Phase A about 8 days (2,016 blocks) and EC switch-off about 4 weeks (6,720 blocks, 6-minute blocks) after PQHeight.
+            // Mainnet plan: Phase A about 8 days (2,016 blocks) and EC switch-off about 8 weeks (13,440 blocks, 6-minute blocks) after PQHeight.
             consensus.PQHeight = *opts.pq_height;
             consensus.PQPhaseAHeight = *opts.pq_height + opts.pq_phase_a_delay.value_or(Consensus::Params::PQ_DEFAULT_PHASE_A_DELAY);
             consensus.PQECOffHeight = *opts.pq_height + opts.pq_ec_off_delay.value_or(Consensus::Params::PQ_DEFAULT_EC_OFF_DELAY);

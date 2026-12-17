@@ -269,7 +269,7 @@ post-quantum.md, "The stages").
 | guard window (720 blocks before PQHeight) | Any P2MR output makes the block invalid (`pq-output-premature`) |
 | from PQHeight | P2MR outputs can be created and spent |
 | from Phase A (PQHeight + 2,016) | Every new output, the coinbase included, must be P2MR or unspendable (`OP_RETURN`); otherwise `pq-output-not-p2mr`. Classical inputs can still be spent |
-| from the switch-off (PQHeight + 6,720) | Only P2MR inputs spent through a `0xc2` leaf of depth at least 1 are valid; every secp256k1 signature fails, and depth-0 trees and tapscript leaves are frozen |
+| from the switch-off (PQHeight + 13,440) | Only P2MR inputs spent through a `0xc2` leaf of depth at least 1 are valid; every secp256k1 signature fails, and depth-0 trees and tapscript leaves are frozen |
 
 Other rules:
 

@@ -2,7 +2,7 @@
 
 For pool operators and node operators. The testnet is a private BTCO network for this rehearsal. Its post-quantum schedule is fixed in the code, so every stage of the upgrade happens with real, merge-mined blocks, under the same rules as mainnet. The whole rehearsal, from the genesis block to the classical switch-off, takes about **2 h 15 min**. Nothing here touches mainnet.
 
-**Only the rules are rehearsed, not mainnet's timing.** Testnet has 1-minute blocks and a 2-minute ASERT half-life (mainnet: 6 minutes and 2 hours), and its switch-off comes 5 blocks after the last classical coinbase matures (mainnet: 1,440 blocks, about 6 days). Stages that take days on mainnet take minutes here.
+**Only the rules are rehearsed, not mainnet's timing.** Testnet has 1-minute blocks and a 2-minute ASERT half-life (mainnet: 6 minutes and 2 hours), and its switch-off comes 5 blocks after the last classical coinbase matures (mainnet: at least 1,440 blocks; 11,324 blocks, about 47 days, with the planned schedule). Stages that take days on mainnet take minutes here.
 
 For what each stage changes, see [POOL-TEST-GUIDE.md](POOL-TEST-GUIDE.md) (pools) and [NODE-EXPLORER-TEST-GUIDE.md](NODE-EXPLORER-TEST-GUIDE.md) (nodes, explorers). Try the regtest steps there first: on testnet some steps have only a few minutes.
 
@@ -97,7 +97,7 @@ Minutes after block 109, for pools merge-mining with about 5 PH/s in total (simu
 
 **80–135 min (blocks 240–294): before EC-off**
 - Move every remaining old-address coin of the pool wallet, and any MWEB coins, to `tbtco1z…`.
-- The last old-address rewards (blocks up to 189) mature at 280–289: move them in blocks 289–294. This is the step that has about 6 days on mainnet and 6 minutes here.
+- The last old-address rewards (blocks up to 189) mature at 280–289: move them in blocks 289–294. This is the step that has about 47 days on mainnet and 6 minutes here.
 - All pool funds must be on single-key `tbtco1z…` addresses (no multisig or time-locked wallets).
 
 **From 135 min (block 295): EC-off**

@@ -18,7 +18,9 @@ not mainnet's timing (see `contrib/pq-testing/TESTNET-REHEARSAL.md`).
 The one difference is a relay policy (see "Relay policy"). The upgrade can be
 tried on regtest with `-pqheight`, `-pqphaseadelay` and `-pqecoffdelay`, or
 with `contrib/pq-testing/pq-regtest-walkthrough.sh`. A later release will set
-the heights; PQHeight is planned for about 5 days after that release.
+the heights; PQHeight is planned for about 6 days (1,440 blocks) after that
+release, so the guard window starts about 3 days after it: miners, pools and
+exchanges should upgrade within those 3 days.
 
 New output type
 ---------------
@@ -43,7 +45,7 @@ All by block height, once a height is set:
 | Guard window | PQHeight - 720 to PQHeight - 1 | No P2MR output may be created (coinbase and HogEx included) |
 | Activation | PQHeight | P2MR is validated; wallets hand out P2MR addresses. MWEB is paused |
 | Phase A | PQHeight + 2,016 | Every new output, the block reward included, must be P2MR |
-| Switch-off | PQHeight + 6,720 | secp256k1 (ECDSA and Schnorr) signatures stop being valid; coins left in classical addresses and in MWEB are frozen |
+| Switch-off | PQHeight + 13,440 (about 8 weeks) | secp256k1 (ECDSA and Schnorr) signatures stop being valid; coins left in classical addresses and in MWEB are frozen |
 
 Frozen coins stay in the UTXO set. No recovery mechanism exists or is
 promised. Move coins before the switch-off.

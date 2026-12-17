@@ -41,10 +41,11 @@ block and to every block after it. On mainnet the schedule will be:
 | Guard window | PQHeight - 720 to PQHeight - 1 (about 3 days) | No output may be P2MR, coinbase and HogEx included (`pq-output-premature`) |
 | Activation (`pq`) | PQHeight | P2MR is validated. MWEB is paused: no peg-ins, no new MWEB outputs; MWEB coins may only leave to P2MR |
 | Phase A (`pq_phase_a`) | PQHeight + 2,016 (about 8 days) | Every new output must be P2MR (or `OP_RETURN`, the witness commitment, or the MWEB HogAddr). This includes the block reward |
-| Classical switch-off (`pq_ec_off`) | PQHeight + 6,720 (about 4 weeks, 28 days of 240 blocks) | Every secp256k1 signature check fails. The MWEB block must be empty |
+| Classical switch-off (`pq_ec_off`) | PQHeight + 13,440 (about 8 weeks, 56 days of 240 blocks) | Every secp256k1 signature check fails. The MWEB block must be empty |
 
-PQHeight itself is planned for about 5 days after the release that sets it, so
-the guard window starts about 2 days after the release.
+PQHeight itself is planned for about 6 days (1,440 blocks) after the release
+that sets it, so the guard window starts about 3 days after the release.
+Miners, pools and exchanges should upgrade within those 3 days.
 
 - **Before activation** a witness v2 output is spendable by anyone. Wallets
   start paying to P2MR when the next block is PQHeight. The guard window means
@@ -64,7 +65,7 @@ nothing otherwise; on mainnet all three are active from the genesis block), the 
 block, and the switch-off must come at least the coinbase maturity (100) plus
 1,440 blocks after Phase A. The last classical block reward is in the block
 before Phase A, so every mined coin matures and can still be moved. The
-default schedule leaves 4,704 blocks.
+default schedule leaves 11,424 blocks.
 
 **Frozen coins: no recovery is promised.** No recovery mechanism exists, and
 none is promised. If one is ever added, it will never accept a bare ECDSA or
@@ -303,6 +304,10 @@ are removed.
   `-pqkeypool` or unlock the wallet regularly (see "Miners and pools").
 - Accept withdrawals to bech32m witness v2 addresses after activation; from
   Phase A withdrawals can only go to them.
+- **Replace every deposit address between PQHeight and Phase A.** From Phase A
+  no transaction can pay a classical address, so a customer cannot deposit to
+  an old one; a P2MR address can be created only from the block before
+  PQHeight. That leaves the 2,016 blocks (about 8 days) between the two.
 - Move hot and cold wallet balances before the switch-off; cold storage needs
   the most lead time. Back up wallet files again after post-quantum keys are
   created.
@@ -434,7 +439,7 @@ bitcoinoild -regtest -pqheight=110 -pqphaseadelay=5 -pqecoffdelay=10
 ```
 
 `-pqphaseadelay` and `-pqecoffdelay` are counted from `-pqheight` and default to
-2,016 and 6,720. Regtest accepts short schedules (with a warning) for testing.
+2,016 and 13,440. Regtest accepts short schedules (with a warning) for testing.
 The guard window (720 blocks) applies on regtest too. The values must be whole
 numbers (anything else is refused at start-up). Regtest activates BIP65 and
 CSV at height 1, so `-pqheight=0` only warns. A block rejected under one

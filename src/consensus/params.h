@@ -211,7 +211,7 @@ struct Params {
     bool IsPQECOff(int height) const { return height >= PQECOffHeight; }
     /** Blocks the classical switch-off must leave after Phase A, on top of the coinbase maturity.
      *  From Phase A every coinbase output is P2MR, so the last classical coinbase is in block
-     *  PQPhaseAHeight - 1. With this gap it matures and its owner still has about a day of blocks to
+     *  PQPhaseAHeight - 1. With this gap it matures and its owner still has about 6 days of blocks to
      *  migrate it: no mined coin can be frozen while immature. Mainnet's value (and the default). */
     static constexpr int PQ_MIN_BLOCKS_AFTER_MATURITY{1440};
     /** This network's minimum of those blocks, used by IsPQScheduleSane. PQ_MIN_BLOCKS_AFTER_MATURITY
@@ -220,9 +220,9 @@ struct Params {
     int nPQMinBlocksAfterMaturity{PQ_MIN_BLOCKS_AFTER_MATURITY};
     /** Default distance of Phase A from PQHeight: about 8 days (2,016 blocks at 6 minutes). */
     static constexpr int PQ_DEFAULT_PHASE_A_DELAY{2016};
-    /** Default distance of the classical switch-off from PQHeight: about 4 weeks (6,720 blocks, 28 days of
+    /** Default distance of the classical switch-off from PQHeight: about 8 weeks (13,440 blocks, 56 days of
      *  240 blocks). It must leave the maturity gap after Phase A (checked in kernel/chainparams.cpp). */
-    static constexpr int PQ_DEFAULT_EC_OFF_DELAY{6720};
+    static constexpr int PQ_DEFAULT_EC_OFF_DELAY{13440};
     /** Whether the three heights are ordered and leave the network's gap (nPQMinBlocksAfterMaturity), and segwit, BIP65 and CSV are active by
      *  PQHeight. A disabled upgrade is sane. Checked at
      *  start-up for mainnet and testnet; regtest may use shorter schedules for tests. */

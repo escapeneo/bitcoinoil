@@ -44,7 +44,7 @@ TX=$(w sendtoaddress "$PQ2" 1)
 HEX=$(w gettransaction "$TX" | grep -o '"hex": "[^"]*"' | cut -d'"' -f4)
 echo "P2MR spend: $TX $(cli decoderawtransaction "$HEX" | grep -m1 '"vsize"')"
 w generatetoaddress 1 "$PQ" >/dev/null
-echo "Legacy coins are now frozen; balance still lists them (known)."
+echo "Legacy coins are now frozen: they are no longer part of the balance; getbalances lists them as$(w getbalances | grep -m1 '"frozen"' | tr -d ',')"
 
 step "Reorg across the EC-off boundary"
 H=$(cli getblockhash 119); cli invalidateblock "$H"; echo "rolled back to $(cli getblockcount)"
