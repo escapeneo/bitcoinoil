@@ -57,6 +57,7 @@ class PQMiningTest(BitcoinOilTestFramework):
         self.test_getblocktemplate()
         self.test_getauxblock()
         self.test_auxpow_blocks_include_witness_spends()
+        self.test_getauxblock_locked_wallet_runs_low()
 
     def test_getblocktemplate(self):
         node = self.nodes[0]
@@ -231,6 +232,34 @@ class PQMiningTest(BitcoinOilTestFramework):
         assert_equal(self.mine_getauxblock(node.get_wallet_rpc("pool")), "witness_v2_p2mr")
         assert_equal(w.gettransaction(spend)["confirmations"], 1)
         assert_equal(node.getrawmempool(), [])
+
+    def test_getauxblock_locked_wallet_runs_low(self):
+        self.log.info("From Phase A a locked wallet is warned before its post-quantum addresses run out")
+        node = self.nodes[0]
+        self.restart_node(0, extra_args=self.extra_args[0] + ["-pqkeypool=12"])
+        assert node.getblockcount() >= PHASE_A
+        # Created with a passphrase past PQHeight: 12 post-quantum addresses derived ahead, then locked.
+        node.createwallet(wallet_name="pool_low", passphrase="pass")
+        low = node.get_wallet_rpc("pool_low")
+        assert_equal(low.getwalletinfo()["pq_keypoolsize"], 24)  # receive and change
+        for _ in range(2):  # 11, then 10 addresses left: no warning yet
+            assert "warning" not in low.getauxblock()
+            assert_equal(self.mine_getauxblock(low), "witness_v2_p2mr")
+        with node.assert_debug_log(["only 9 post-quantum addresses derived ahead", "this node mines no block"]):
+            work = low.getauxblock()
+        assert "only 9 post-quantum addresses derived ahead" in work["warning"], work
+        assert "when none is left getauxblock fails" in work["warning"], work
+        assert "keypoolrefill" in work["warning"] and "createauxblock" in work["warning"], work
+        assert "classical address" not in work["warning"], work  # no fallback from Phase A
+        for _ in range(10):  # the 3rd to the 12th address
+            assert "warning" in low.getauxblock()
+            assert_equal(self.mine_getauxblock(low), "witness_v2_p2mr")
+        self.log.info("...then getauxblock fails until the wallet is unlocked, which derives more")
+        assert_raises_rpc_error(-12, "no post-quantum addresses left", low.getauxblock)
+        low.walletpassphrase("pass", 600)
+        low.walletlock()
+        assert "warning" not in low.getauxblock()
+        assert_equal(self.mine_getauxblock(low), "witness_v2_p2mr")
 
 
 if __name__ == '__main__':

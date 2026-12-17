@@ -953,7 +953,7 @@ static std::map<uint256, AuxblockJob> g_getauxblock_jobs GUARDED_BY(g_getauxbloc
 static constexpr size_t MAX_GETAUXBLOCK_JOBS{10000};
 /** BTCOIL-PQ-001: from CWallet::PQ_PREPARE_BLOCKS before PQHeight, getauxblock warns if the wallet could not
  *  pay the reward to a new post-quantum address without being unlocked: it has no post-quantum keys, or
- *  fewer than this many derived ahead while it is locked.  */
+ *  fewer than this many derived ahead while it is locked. Also from Phase A, where running out stops mining.  */
 static constexpr unsigned int PQ_AUXBLOCK_MIN_UNUSED{10};
 /** The last height for which the warning was logged (once per block, not per call).  */
 static int g_getauxblock_warned_height GUARDED_BY(g_getauxblock_mutex){-1};
@@ -1136,12 +1136,20 @@ static RPCHelpMan getauxblock()
                 pwallet->WalletLogPrintf("getauxblock: %s\n", job_warning);
             }
             if (consensus.PQHeight != std::numeric_limits<int>::max() && job_height >= consensus.PQHeight - CWallet::PQ_PREPARE_BLOCKS) {
-                if (const auto why = pwallet->PQAddressesNeedUnlock(PQ_AUXBLOCK_MIN_UNUSED); why && !consensus.IsPQPhaseA(job_height)) {
-                    const std::string warning{strprintf("From block %d getauxblock pays every block to a new post-quantum (P2MR) address, but %s. "
-                                                        "Until block %d (Phase A) it then pays a classical address of this wallet instead; from Phase A classical payouts are invalid "
-                                                        "and getauxblock fails unless the wallet has post-quantum keys. "
-                                                        "Unlock the wallet (walletpassphrase) and run keypoolrefill, or mine with createauxblock and a fixed P2MR address.",
-                                                        consensus.PQHeight, why->original, consensus.PQPhaseAHeight)};
+                if (const auto why = pwallet->PQAddressesNeedUnlock(PQ_AUXBLOCK_MIN_UNUSED)) {
+                    // From Phase A there is no classical fallback: a locked wallet stops mining when its last
+                    // post-quantum address derived ahead is used (one per block found, -pqkeypool of them after
+                    // each unlock). Say so before it happens.
+                    const std::string warning{consensus.IsPQPhaseA(job_height)
+                        ? strprintf("getauxblock pays every block to a new post-quantum (P2MR) address, but %s. "
+                                    "A locked wallet cannot derive more: when none is left getauxblock fails and this node mines no block. "
+                                    "Unlock the wallet (walletpassphrase) and run keypoolrefill (-pqkeypool sets how many addresses are derived ahead), "
+                                    "or mine with createauxblock and a fixed P2MR address.", why->original)
+                        : strprintf("From block %d getauxblock pays every block to a new post-quantum (P2MR) address, but %s. "
+                                    "Until block %d (Phase A) it then pays a classical address of this wallet instead; from Phase A classical payouts are invalid "
+                                    "and getauxblock fails unless the wallet has post-quantum keys. "
+                                    "Unlock the wallet (walletpassphrase) and run keypoolrefill, or mine with createauxblock and a fixed P2MR address.",
+                                    consensus.PQHeight, why->original, consensus.PQPhaseAHeight)};
                     job_warning += (job_warning.empty() ? "" : " ") + warning;
                     if (g_getauxblock_warned_height != job_height) {
                         g_getauxblock_warned_height = job_height;
