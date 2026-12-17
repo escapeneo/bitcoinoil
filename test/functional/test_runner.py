@@ -143,6 +143,7 @@ BASE_SCRIPTS = [
     'feature_pq_change.py --descriptors',
     'feature_pq_rawsign.py --descriptors',
     'feature_pq_rules_marker.py',
+    'feature_pq_rpc_address.py --descriptors',
     'feature_block.py',
     # vv Tests less than 2m vv
     'mining_getblocktemplate_longpoll.py',
