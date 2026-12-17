@@ -32,6 +32,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include <cassert>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -52,6 +53,17 @@ CTransactionRef MakeCoinbase()
     coinbase.vin.resize(1);
     coinbase.vout.emplace_back(50 * COIN, CScript() << OP_TRUE);
     return MakeTransactionRef(std::move(coinbase));
+}
+
+/** BTCOIL-PQ-001: the fixture's coinbase pays a legacy script, which Phase A rejects. */
+CBlock WithP2MRCoinbase(CBlock block)
+{
+    CMutableTransaction coinbase{*block.vtx[0]};
+    for (CTxOut& out : coinbase.vout) {
+        if (!out.scriptPubKey.IsUnspendable()) out.scriptPubKey = CScript() << OP_2 << std::vector<unsigned char>(32, 0x07);
+    }
+    block.vtx[0] = MakeTransactionRef(std::move(coinbase));
+    return block;
 }
 
 void ReplaceTransaction(CBlock& block, const size_t index, CMutableTransaction transaction)
@@ -225,6 +237,23 @@ public:
             .AddOutput(PREVIOUS_MWEB_AMOUNT - MWEB_FEE)
             .AddPlainKernel(MWEB_FEE)
             .Build();
+    }
+
+    /** BTCOIL-PQ-001: spend the funding output and peg it out to dest (optionally keeping MWEB change). */
+    test::Tx BuildExitOfPreviousOutput(const CScript& dest, const CAmount change = 0) const
+    {
+        assert(m_funding_tx.has_value());
+        assert(m_funding_output_spend_key.has_value());
+        const test::TxOutput& funding_output = m_funding_tx->GetOutputs().front();
+        test::TxBuilder builder;
+        builder.AddInput(
+            funding_output.GetAmount(),
+            *m_funding_output_spend_key,
+            funding_output.GetBlind(),
+            funding_output.GetOutputID());
+        if (change > 0) builder.AddOutput(change);
+        builder.AddPegoutKernel({PegOutCoin{PREVIOUS_MWEB_AMOUNT - MWEB_FEE - change, dest}}, MWEB_FEE);
+        return builder.Build();
     }
 
     void ExpectContextualBlock(const CBlock& block)
@@ -639,6 +668,91 @@ BOOST_AUTO_TEST_CASE(HogExPegoutMustMatchExtensionBlock)
     ExpectContextualReject(block, BlockValidationResult::BLOCK_MUTATED, "bad-blk-mweb");
 }
 
+// --- BTCOIL-PQ-001: MWEB is paused from PQHeight. These blocks are at height 2. ---
+
+// The empty extension block and the rolling HogEx stay valid in every post-quantum stage.
+BOOST_AUTO_TEST_CASE(PQPauseAllowsEmptyExtensionBlock)
+{
+    const CBlock block = BuildBlock();
+    BOOST_REQUIRE(block.vtx.back()->IsHogEx());
+    Consensus::Params params = ConsensusParams();
+    params.PQHeight = params.PQPhaseAHeight = params.PQECOffHeight = 2;
+    BlockValidationState state;
+    // Phase A applies to the coinbase too; this fixture's coinbase is a legacy script.
+    CBlock p2mr_block = block;
+    CMutableTransaction coinbase{*p2mr_block.vtx[0]};
+    for (CTxOut& out : coinbase.vout) {
+        if (!out.scriptPubKey.IsUnspendable()) out.scriptPubKey = CScript() << OP_2 << std::vector<unsigned char>(32, 0x07);
+    }
+    p2mr_block.vtx[0] = MakeTransactionRef(std::move(coinbase));
+    BOOST_CHECK_MESSAGE(CheckPQBlockRules(p2mr_block, 2, params, state), state.ToString());
+    // The HogAddr (first HogEx output, witness v8) is the only non-P2MR spendable output allowed.
+    BOOST_CHECK(p2mr_block.vtx.back()->vout.front().scriptPubKey.IsMWEBHogAddr(nullptr));
+    // The original legacy coinbase is what Phase A rejects.
+    BlockValidationState legacy_state;
+    BOOST_CHECK(!CheckPQBlockRules(block, 2, params, legacy_state));
+    BOOST_CHECK_EQUAL(legacy_state.GetRejectReason(), "pq-output-not-p2mr");
+}
+
+// A peg-in (canonical witness v9 output plus MWEB kernel) is a consensus failure while paused,
+// and is still fine one block before PQHeight.
+BOOST_AUTO_TEST_CASE(PQPauseRejectsPegin)
+{
+    const CBlock block = BuildBlock({BuildPeginWithFee()});
+    ExpectContextualBlock(block);
+    Consensus::Params params = ConsensusParams();
+    params.PQHeight = 3;
+    BlockValidationState before;
+    BOOST_CHECK(CheckPQBlockRules(block, 2, params, before));
+    params.PQHeight = 2;
+    BlockValidationState state;
+    BOOST_CHECK(!CheckPQBlockRules(block, 2, params, state));
+    BOOST_CHECK_EQUAL(state.GetResult(), BlockValidationResult::BLOCK_CONSENSUS);
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "pq-mweb-paused");
+
+    // The transaction-level rule (used by the mempool) rejects the peg-in output on its own.
+    std::string reason;
+    BOOST_CHECK(!CheckPQTransactionRules(*block.vtx[1], 2, params, reason));
+    BOOST_CHECK_EQUAL(reason, "pq-mweb-paused");
+}
+
+// Inputs and outputs are not committed by the block hash at this point. A body that only adds them to an
+// otherwise valid empty extension block must be reported as a mutation, never as a consensus failure,
+// or an honest block hash could be marked invalid for good.
+BOOST_AUTO_TEST_CASE(PQPauseTreatsUncommittedBodyAsMutation)
+{
+    const CBlock valid = BuildBlock();
+    Consensus::Params params = ConsensusParams();
+    params.PQHeight = 2;
+
+    const test::Tx donor = BuildPeginWithFee();
+    CBlock mutated = valid;
+    mutated.mweb_block = MWEB::Block{mw::MutBlock{valid.mweb_block.m_block}.SetOutputs(donor.GetTransaction()->GetOutputs()).Build()};
+    BOOST_REQUIRE(mutated.GetHash() == valid.GetHash());
+    BOOST_REQUIRE(mutated.mweb_block.m_block->GetKernels().empty());
+    BOOST_REQUIRE(!mutated.mweb_block.m_block->GetOutputs().empty());
+
+    BlockValidationState state;
+    BOOST_CHECK(!CheckPQBlockRules(mutated, 2, params, state));
+    BOOST_CHECK_EQUAL(state.GetResult(), BlockValidationResult::BLOCK_MUTATED);
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "pq-mweb-exit-only");
+    // After the classical switch-off the reason is the closed MWEB, still as a mutation.
+    params.PQPhaseAHeight = params.PQECOffHeight = 2;
+    BlockValidationState closed;
+    BOOST_CHECK(!CheckPQBlockRules(WithP2MRCoinbase(mutated), 2, params, closed));
+    BOOST_CHECK_EQUAL(closed.GetResult(), BlockValidationResult::BLOCK_MUTATED);
+    BOOST_CHECK_EQUAL(closed.GetRejectReason(), "pq-mweb-paused");
+    // Once ConnectBlock has authenticated the body against the MWEB header, the same body is a consensus failure.
+    BlockValidationState connected;
+    BOOST_CHECK(!CheckPQBlockRules(WithP2MRCoinbase(mutated), 2, params, connected, /*body_authenticated=*/true));
+    BOOST_CHECK_EQUAL(connected.GetResult(), BlockValidationResult::BLOCK_CONSENSUS);
+    params.PQPhaseAHeight = params.PQECOffHeight = std::numeric_limits<int>::max();
+
+    // The honest body with the same hash is still accepted.
+    BlockValidationState honest;
+    BOOST_CHECK(CheckPQBlockRules(valid, 2, params, honest));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_FIXTURE_TEST_SUITE(mweb_node_connect_tests, MWEBNodeTestingSetup)
@@ -837,6 +951,154 @@ BOOST_AUTO_TEST_CASE(FrozenMWEBOutputCannotBeSpent)
         BlockValidationResult::BLOCK_CONSENSUS,
         "frozen-mweb-output-spent",
         &params);
+}
+
+// BTCOIL-PQ-001: with funds already inside MWEB, an MWEB-to-MWEB spend (kernel without peg-out, new output) is a
+// consensus failure from PQHeight, in the exit window and after the switch-off. The balance stays in the HogAddr.
+BOOST_AUTO_TEST_CASE(PQPauseRejectsSpendOfExistingMWEBOutput)
+{
+    const CBlock block = BuildBlock({BuildSpendOfPreviousOutput()});
+    ExpectContextualBlock(block);
+    BOOST_REQUIRE(!block.mweb_block.m_block->GetKernels().empty());
+    Consensus::Params params = ConsensusParams();
+    params.PQHeight = 2;
+    BlockValidationState state;
+    BOOST_CHECK(!CheckPQBlockRules(block, 2, params, state));
+    BOOST_CHECK_EQUAL(state.GetResult(), BlockValidationResult::BLOCK_CONSENSUS);
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "pq-mweb-exit-only");
+    params.PQPhaseAHeight = params.PQECOffHeight = 2;
+    BlockValidationState closed;
+    BOOST_CHECK(!CheckPQBlockRules(WithP2MRCoinbase(block), 2, params, closed));
+    BOOST_CHECK_EQUAL(closed.GetResult(), BlockValidationResult::BLOCK_CONSENSUS);
+    BOOST_CHECK_EQUAL(closed.GetRejectReason(), "pq-mweb-paused");
+    params.PQPhaseAHeight = params.PQECOffHeight = std::numeric_limits<int>::max();
+
+    // An empty block on the same funded chain is valid and carries the balance forward unchanged.
+    const CBlock empty = BuildBlock();
+    BlockValidationState ok;
+    BOOST_CHECK(CheckPQBlockRules(empty, 2, params, ok));
+    ExpectContextualBlock(empty);
+    BOOST_CHECK_EQUAL(empty.vtx.back()->vout.front().nValue, PREVIOUS_MWEB_AMOUNT);
+}
+
+// BTCOIL-PQ-001 exit window: between PQHeight and the switch-off, a block may peg existing MWEB coins out to a
+// P2MR script, with no new MWEB output. The block is valid for MWEB and for the post-quantum rules, it connects,
+// and the HogAddr shrinks by the peg-out and the fee. After the switch-off the same block is invalid.
+BOOST_AUTO_TEST_CASE(PQExitWindowAllowsPegoutToP2MR)
+{
+    const CScript p2mr = CScript() << OP_2 << std::vector<unsigned char>(32, 0x07);
+    const test::Tx exit_tx = BuildExitOfPreviousOutput(p2mr);
+    const CBlock block = BuildBlock({exit_tx});
+    ExpectContextualBlock(block);
+    BOOST_REQUIRE(block.mweb_block.m_block->GetOutputs().empty());
+    BOOST_REQUIRE_EQUAL(block.vtx.back()->vout.size(), 2U);
+    BOOST_CHECK(block.vtx.back()->vout[1].scriptPubKey == p2mr);
+    BOOST_CHECK_EQUAL(block.vtx.back()->vout.front().nValue, 0);
+
+    Consensus::Params params = ConsensusParams();
+    params.PQHeight = 2;
+    for (const bool authenticated : {false, true}) {
+        BlockValidationState state;
+        BOOST_CHECK_MESSAGE(CheckPQBlockRules(block, 2, params, state, authenticated), state.ToString());
+    }
+    // The MWEB connect step (inputs, fee and amount accounting) accepts it as well.
+    CBlockUndo undo;
+    BlockValidationState connect_state;
+    BOOST_CHECK_MESSAGE(MWEB::Node::ConnectBlock(block, params, *Assert(m_node.chainman), &m_previous, undo, *m_view, connect_state), connect_state.ToString());
+
+    // Phase A does not change it: the peg-out output of the HogEx is P2MR.
+    params.PQPhaseAHeight = 2;
+    BlockValidationState phase_a;
+    BOOST_CHECK_MESSAGE(CheckPQBlockRules(WithP2MRCoinbase(block), 2, params, phase_a), phase_a.ToString());
+
+    // From the switch-off every kernel is rejected (kernels are Schnorr).
+    params.PQECOffHeight = 2;
+    BlockValidationState closed;
+    BOOST_CHECK(!CheckPQBlockRules(WithP2MRCoinbase(block), 2, params, closed));
+    BOOST_CHECK_EQUAL(closed.GetResult(), BlockValidationResult::BLOCK_CONSENSUS);
+    BOOST_CHECK_EQUAL(closed.GetRejectReason(), "pq-mweb-paused");
+
+    // The mempool rule, applied to the transaction with its MWEB data, gives the same verdicts.
+    CMutableTransaction mtx;
+    mtx.mweb_tx = mw::MutableTx::From(*exit_tx.GetTransaction());
+    const CTransaction tx{mtx};
+    BOOST_REQUIRE(tx.HasMWEBTx());
+    Consensus::Params window = ConsensusParams();
+    window.PQHeight = 2;
+    std::string reason;
+    BOOST_CHECK_MESSAGE(CheckPQTransactionRules(tx, 2, window, reason), reason);
+    BOOST_CHECK(!CheckPQTransactionRules(tx, 2, params, reason));
+    BOOST_CHECK_EQUAL(reason, "pq-mweb-paused");
+}
+
+// A peg-out to a classical script is a consensus failure in the exit window: below PQECOffHeight it could be
+// spent with a classical signature, and the exit exists only to move coins to post-quantum outputs.
+BOOST_AUTO_TEST_CASE(PQExitWindowRejectsPegoutToClassicalScript)
+{
+    const CScript classical = CScript() << OP_0 << std::vector<unsigned char>(20, 0x01);
+    const test::Tx exit_tx = BuildExitOfPreviousOutput(classical);
+    const CBlock block = BuildBlock({exit_tx});
+    ExpectContextualBlock(block);
+    Consensus::Params params = ConsensusParams();
+    params.PQHeight = 2;
+    BlockValidationState state;
+    BOOST_CHECK(!CheckPQBlockRules(block, 2, params, state));
+    BOOST_CHECK_EQUAL(state.GetResult(), BlockValidationResult::BLOCK_CONSENSUS);
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "pq-mweb-exit-only");
+    // The same peg-out is fine one block before PQHeight.
+    params.PQHeight = 3;
+    BlockValidationState before;
+    BOOST_CHECK(CheckPQBlockRules(block, 2, params, before));
+
+    CMutableTransaction mtx;
+    mtx.mweb_tx = mw::MutableTx::From(*exit_tx.GetTransaction());
+    params.PQHeight = 2;
+    std::string reason;
+    BOOST_CHECK(!CheckPQTransactionRules(CTransaction{mtx}, 2, params, reason));
+    BOOST_CHECK_EQUAL(reason, "pq-mweb-exit-only");
+}
+
+// A peg-out that keeps MWEB change creates a new MWEB output: rejected. The kernel alone is fine, so on the
+// ContextualCheckBlock path (body not yet authenticated) this is a mutation, and after connection a consensus
+// failure.
+BOOST_AUTO_TEST_CASE(PQExitWindowRejectsMWEBChange)
+{
+    const CScript p2mr = CScript() << OP_2 << std::vector<unsigned char>(32, 0x07);
+    const test::Tx exit_tx = BuildExitOfPreviousOutput(p2mr, /*change=*/1'000'000);
+    const CBlock block = BuildBlock({exit_tx});
+    ExpectContextualBlock(block);
+    Consensus::Params params = ConsensusParams();
+    params.PQHeight = 2;
+    BlockValidationState state;
+    BOOST_CHECK(!CheckPQBlockRules(block, 2, params, state));
+    BOOST_CHECK_EQUAL(state.GetResult(), BlockValidationResult::BLOCK_MUTATED);
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "pq-mweb-exit-only");
+    BlockValidationState connected;
+    BOOST_CHECK(!CheckPQBlockRules(block, 2, params, connected, /*body_authenticated=*/true));
+    BOOST_CHECK_EQUAL(connected.GetResult(), BlockValidationResult::BLOCK_CONSENSUS);
+
+    CMutableTransaction mtx;
+    mtx.mweb_tx = mw::MutableTx::From(*exit_tx.GetTransaction());
+    std::string reason;
+    BOOST_CHECK(!CheckPQTransactionRules(CTransaction{mtx}, 2, params, reason));
+    BOOST_CHECK_EQUAL(reason, "pq-mweb-exit-only");
+}
+
+// The HogEx peg-out outputs are committed by the merkle root: one that is not P2MR is a consensus failure from
+// PQHeight, whatever the MWEB body says.
+BOOST_AUTO_TEST_CASE(PQExitWindowRejectsClassicalHogExPegout)
+{
+    const CScript p2mr = CScript() << OP_2 << std::vector<unsigned char>(32, 0x07);
+    CBlock block = BuildBlock({BuildExitOfPreviousOutput(p2mr)});
+    CMutableTransaction hogex{*block.vtx.back()};
+    hogex.vout[1].scriptPubKey = CScript() << OP_0 << std::vector<unsigned char>(20, 0x01);
+    block.vtx.back() = MakeTransactionRef(std::move(hogex));
+    Consensus::Params params = ConsensusParams();
+    params.PQHeight = 2;
+    BlockValidationState state;
+    BOOST_CHECK(!CheckPQBlockRules(block, 2, params, state));
+    BOOST_CHECK_EQUAL(state.GetResult(), BlockValidationResult::BLOCK_CONSENSUS);
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "pq-mweb-exit-only");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -66,6 +66,9 @@ public:
     //! Encrypt wallet.
     virtual bool encryptWallet(const SecureString& wallet_passphrase) = 0;
 
+    //! BTCOIL-PQ-001: why the post-quantum records stop the wallet from being encrypted (empty if they do not).
+    virtual std::string pqEncryptBlocker() = 0;
+
     //! Return whether wallet is encrypted.
     virtual bool isCrypted() = 0;
 
@@ -274,6 +277,13 @@ public:
     // Return whether private keys enabled.
     virtual bool privateKeysDisabled() = 0;
 
+    //! BTCOIL-PQ-001: whether the wallet holds post-quantum (P2MR) keys. These are not derived from the
+    //! wallet's seed, so backups made before they were created do not contain them.
+    virtual bool hasPQKeys() = 0;
+
+    //! BTCOIL-PQ-001: whether the post-quantum upgrade is active for the next block: new addresses are P2MR.
+    virtual bool isPQActive() = 0;
+
     // Return whether the wallet contains a Taproot scriptPubKeyMan
     virtual bool taprootEnabled() = 0;
 
@@ -386,10 +396,20 @@ struct WalletBalances
     CAmount watch_only_balance = 0;
     CAmount unconfirmed_watch_only_balance = 0;
     CAmount immature_watch_only_balance = 0;
+    //! BTCOIL-PQ-001: classical coins still to migrate (and the newly mined part of them), classical coins
+    //! frozen by the switch-off, the switch-off height (-1 if not applicable) and the blocks left before it.
+    CAmount classical_balance = 0;
+    CAmount classical_immature_balance = 0;
+    CAmount frozen_balance = 0;
+    int pq_ec_off_height = -1;
+    int pq_blocks_left = 0;
 
     bool balanceChanged(const WalletBalances& prev) const
     {
-        return balance != prev.balance || unconfirmed_balance != prev.unconfirmed_balance ||
+        return classical_balance != prev.classical_balance || classical_immature_balance != prev.classical_immature_balance ||
+               frozen_balance != prev.frozen_balance || pq_ec_off_height != prev.pq_ec_off_height ||
+               pq_blocks_left != prev.pq_blocks_left ||
+               balance != prev.balance || unconfirmed_balance != prev.unconfirmed_balance ||
                immature_balance != prev.immature_balance || watch_only_balance != prev.watch_only_balance ||
                unconfirmed_watch_only_balance != prev.unconfirmed_watch_only_balance ||
                immature_watch_only_balance != prev.immature_watch_only_balance;

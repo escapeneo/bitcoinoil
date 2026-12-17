@@ -5,12 +5,15 @@
 #include <chain.h>
 #include <chainparams.h>
 #include <pow.h>
+#include <rpc/auxpow_miner.h>
 #include <test/asert_vectors.h>
 #include <test/util/random.h>
 #include <test/util/setup_common.h>
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include <vector>
 
@@ -326,6 +329,153 @@ BOOST_AUTO_TEST_CASE(asert_activation_and_anchor)
     BOOST_CHECK(GetNextWorkRequired(branch, &header, consensus) != bits);
     consensus.nAsertHeight = Consensus::ASERT_DISABLED;
     BOOST_CHECK_EQUAL(GetNextWorkRequired(branch, &header, consensus), bits);
+}
+
+/** Testnet rehearsal: blocks 1 to 109 at minimum difficulty, then merge-mining pools with 2^log2_hashrate times
+ *  the hashrate that finds a minimum-difficulty block every 60 s. Each block takes its expected solve time, at
+ *  least 1 s (pool latency). Returns the block intervals by height and the time of each block. */
+static void SimulateTestnetRamp(const Consensus::Params& consensus, int log2_hashrate, int last_height,
+                                std::vector<int64_t>& interval, std::vector<int64_t>& time)
+{
+    const arith_uint256 pow_limit{UintToArith256(consensus.powLimit)};
+    const uint32_t limit_bits{pow_limit.GetCompact()};
+    AsertChain chain;
+    int64_t t{1765000000};
+    interval.assign(last_height + 1, 0);
+    time.assign(last_height + 1, 0);
+    chain.Add(t, limit_bits); // genesis
+    time[0] = t;
+    CBlockHeader header;
+    for (int h = 1; h <= last_height; ++h) {
+        const CBlockIndex* tip{chain.blocks.back().get()};
+        header.nTime = tip->GetBlockTime() + 1;
+        const uint32_t bits{GetNextWorkRequired(tip, &header, consensus)};
+        arith_uint256 target;
+        target.SetCompact(bits);
+        const double difficulty{pow_limit.getdouble() / target.getdouble()};
+        const double solve{consensus.nPowTargetSpacing * difficulty / std::ldexp(1.0, log2_hashrate)};
+        interval[h] = std::max<int64_t>(1, std::llround(solve));
+        t += interval[h];
+        time[h] = t;
+        chain.Add(t, bits);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testnet_asert_ramp)
+{
+    const auto chainParams = CreateChainParams(*m_node.args, CBaseChainParams::TESTNET);
+    const Consensus::Params& consensus{chainParams->GetConsensus()};
+    BOOST_CHECK_EQUAL(consensus.nPowTargetSpacing, 60);
+    BOOST_CHECK_EQUAL(consensus.nAsertHalfLife, 120);
+    BOOST_CHECK_EQUAL(consensus.nAsertHeight, 110);
+    const int last{consensus.PQECOffHeight};
+    for (const int log2_hashrate : {20, 24, 26, 30}) {
+        std::vector<int64_t> interval, time;
+        SimulateTestnetRamp(consensus, log2_hashrate, last, interval, time);
+        // Settled: from this height on, every interval is within 45 to 75 s.
+        int settled{last + 1};
+        for (int h = last; h > consensus.nAsertHeight; --h) {
+            if (interval[h] < 45 || interval[h] > 75) break;
+            settled = h;
+        }
+        BOOST_TEST_MESSAGE(strprintf("testnet ramp 2^%d: settled at height %d (%d s after block 109); block 180 at +%d min, 190 at +%d min, %d at +%d min after block 109; interval at 180: %d s",
+                                     log2_hashrate, settled, time[settled] - time[109],
+                                     (time[180] - time[109]) / 60, (time[190] - time[109]) / 60, last, (time[last] - time[109]) / 60, interval[180]));
+        // Settled before PQHeight even at 2^30 (about 75 PH/s); at 2^26 (about 5 PH/s) with 15 blocks to spare.
+        BOOST_CHECK_LT(settled, log2_hashrate <= 26 ? consensus.PQHeight - 10 : consensus.PQHeight);
+        BOOST_CHECK_GE(interval[consensus.PQHeight], 45);
+        BOOST_CHECK_LE(interval[consensus.PQHeight], 75);
+    }
+}
+
+/** Testnet after a drop in hashrate. The classical testnet rule (a block more than two intervals late may have the
+ *  minimum difficulty) is not part of ASERT: the target of the next block follows from the tip alone, whatever
+ *  the time of the new block. So the first block after the drop keeps its difficulty for as long as it takes to
+ *  find; every 2 minutes it took double the target of the block after it. */
+BOOST_AUTO_TEST_CASE(testnet_asert_after_hashrate_drop)
+{
+    const auto chainParams = CreateChainParams(*m_node.args, CBaseChainParams::TESTNET);
+    const Consensus::Params& consensus{chainParams->GetConsensus()};
+    BOOST_CHECK(consensus.fPowAllowMinDifficultyBlocks);
+    const arith_uint256 pow_limit{UintToArith256(consensus.powLimit)};
+    const uint32_t limit_bits{pow_limit.GetCompact()};
+    const int64_t T{consensus.nPowTargetSpacing};
+
+    // Blocks 0 to 109 at minimum difficulty, then 2^24 times the minimum hashrate until the difficulty has settled.
+    AsertChain chain;
+    int64_t t{1765000000};
+    chain.Add(t, limit_bits);
+    CBlockHeader header;
+    for (int h = 1; h <= 200; ++h) {
+        const CBlockIndex* tip{chain.blocks.back().get()};
+        header.nTime = tip->GetBlockTime() + 1;
+        const uint32_t bits{GetNextWorkRequired(tip, &header, consensus)};
+        arith_uint256 target;
+        target.SetCompact(bits);
+        const double solve{T * (pow_limit.getdouble() / target.getdouble()) / std::ldexp(1.0, 24)};
+        chain.Add(t += std::max<int64_t>(1, std::llround(solve)), bits);
+    }
+    const CBlockIndex* tip{chain.blocks.back().get()};
+    arith_uint256 settled;
+    settled.SetCompact(GetNextWorkRequired(tip, &header, consensus));
+    BOOST_CHECK(settled < (pow_limit >> 20));
+
+    // No minimum-difficulty block, however late the new block is.
+    for (const int64_t late : {T, 2 * T + 1, 20 * T, 24 * 60 * T}) {
+        header.nTime = tip->GetBlockTime() + late;
+        BOOST_CHECK_EQUAL(GetNextWorkRequired(tip, &header, consensus), settled.GetCompact());
+        BOOST_CHECK_EQUAL(GetNextWorkRequired(tip, &header, consensus), GetNextASERTWorkRequired(tip, consensus));
+    }
+
+    // The block after a late one: one doubling of the target per half-life (2 minutes) of delay.
+    const auto after_delay = [&](int64_t delay) {
+        CBlockIndex late;
+        late.pprev = const_cast<CBlockIndex*>(tip);
+        late.nHeight = tip->nHeight + 1;
+        late.nTime = tip->GetBlockTime() + delay;
+        late.nBits = settled.GetCompact();
+        late.BuildSkip();
+        arith_uint256 target;
+        target.SetCompact(GetNextWorkRequired(&late, &header, consensus));
+        return target;
+    };
+    const arith_uint256 on_time{after_delay(T)};
+    // 10 minutes late: 5 doublings. 20 minutes late: 10 doublings.
+    BOOST_CHECK(after_delay(T + 600) > on_time * 31 && after_delay(T + 600) < on_time * 33);
+    BOOST_CHECK(after_delay(T + 1200) > on_time * 1023 && after_delay(T + 1200) < on_time * 1025);
+    // Two hours late: back at the minimum difficulty.
+    BOOST_CHECK_EQUAL(after_delay(T + 7200).GetCompact(), limit_bits);
+    // Work of the age that the merge-mining RPCs allow at most (one half-life here) costs one doubling;
+    // 20 minutes, as on mainnet, would cost ten.
+    BOOST_CHECK_EQUAL(AuxWorkMaxAge(consensus, tip->nHeight + 1), consensus.nAsertHalfLife);
+}
+
+/** The age after which createauxblock and getauxblock renew their work. */
+BOOST_AUTO_TEST_CASE(aux_work_max_age)
+{
+    // Mainnet: 20 minutes before and after ASERT (half-life 2 hours).
+    const auto main = CreateChainParams(*m_node.args, CBaseChainParams::MAIN);
+    BOOST_CHECK_EQUAL(AuxWorkMaxAge(main->GetConsensus(), main->GetConsensus().nAsertHeight - 1), 20 * 60);
+    BOOST_CHECK_EQUAL(AuxWorkMaxAge(main->GetConsensus(), main->GetConsensus().nAsertHeight), 20 * 60);
+    BOOST_CHECK_EQUAL(AuxWorkMaxAge(main->GetConsensus(), 10000000), 20 * 60);
+
+    // Testnet: one half-life (2 minutes) from ASERT on.
+    const auto test = CreateChainParams(*m_node.args, CBaseChainParams::TESTNET);
+    BOOST_CHECK_EQUAL(AuxWorkMaxAge(test->GetConsensus(), 109), 20 * 60);
+    BOOST_CHECK_EQUAL(AuxWorkMaxAge(test->GetConsensus(), 110), 2 * 60);
+
+    // Never more than 20 minutes, never less than the block interval.
+    Consensus::Params params{main->GetConsensus()};
+    params.nAsertHeight = 1;
+    params.nPowTargetSpacing = 360;
+    for (const auto& [half_life, expected] : {std::pair{1, 360}, std::pair{360, 360}, std::pair{361, 361}, std::pair{1199, 1199},
+                                              std::pair{1200, 1200}, std::pair{7200, 1200}, std::pair{172800, 1200}}) {
+        params.nAsertHalfLife = half_life;
+        BOOST_CHECK_EQUAL(AuxWorkMaxAge(params, 1), expected);
+    }
+    params.nPowTargetSpacing = 3600; // a block interval above 20 minutes does not raise the limit
+    params.nAsertHalfLife = 60;
+    BOOST_CHECK_EQUAL(AuxWorkMaxAge(params, 1), 20 * 60);
 }
 
 BOOST_AUTO_TEST_CASE(ChainParams_MAIN_sanity)

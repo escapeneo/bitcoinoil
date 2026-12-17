@@ -80,6 +80,9 @@ public Q_SLOTS:
     /** Switch to send coins page */
     void gotoSendCoinsPage(QString addr = "");
 
+    /** BTCOIL-PQ-001: prepare a payment of the classical coins to a new post-quantum address */
+    void migrateToPostQuantum();
+
     /** Show Sign/Verify Message dialog and switch to sign message tab */
     void gotoSignMessageTab(QString addr = "");
     /** Show Sign/Verify Message dialog and switch to verify message tab */
@@ -114,6 +117,8 @@ Q_SIGNALS:
     void setPrivacy(bool privacy);
     void transactionClicked();
     void coinsSent();
+    /** The Send page was filled in from elsewhere and should be shown */
+    void sendPageRequested();
     /**  Fired when a message should be reported to the user */
     void message(const QString &title, const QString &message, unsigned int style);
     /** Encryption status of wallet changed */

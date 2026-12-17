@@ -478,12 +478,19 @@ RPCHelpMan getbalances()
                     {RPCResult::Type::STR_AMOUNT, "untrusted_pending", "untrusted pending balance (outputs created by others that are in the mempool)"},
                     {RPCResult::Type::STR_AMOUNT, "immature", "balance from immature coinbase outputs"},
                     {RPCResult::Type::STR_AMOUNT, "used", /*optional=*/true, "(only present if avoid_reuse is set) balance from coins sent to addresses that were previously spent from (potentially privacy violating)"},
+                    {RPCResult::Type::STR_AMOUNT, "classical", /*optional=*/true, "(only present once the post-quantum upgrade is active) confirmed coins in classical (not P2MR) addresses that can still be spent. They are part of the balances above and must be moved to post-quantum addresses before the switch-off, or they are frozen"},
+                    {RPCResult::Type::STR_AMOUNT, "classical_immature", /*optional=*/true, "(only present once the post-quantum upgrade is active) the part of classical that is newly mined and can be moved only once it matures"},
+                    {RPCResult::Type::STR_AMOUNT, "frozen", /*optional=*/true, "(only present once the post-quantum upgrade is active) coins in classical addresses and in MWEB after the switch-off. They cannot be spent under the current rules and are in none of the other balances. Their keys are still in this wallet: keep it"},
+                    {RPCResult::Type::STR_AMOUNT, "mweb_exit", /*optional=*/true, "(only present during the MWEB exit window, from the post-quantum activation up to the switch-off) MWEB coins. MWEB is paused: they can only be pegged out in full to a post-quantum address with exitmweb, so they are in none of the other balances. Not moved by the switch-off, they are frozen"},
+                    {RPCResult::Type::NUM, "classical_switchoff_height", /*optional=*/true, "(only present once the post-quantum upgrade is active and a switch-off is scheduled) the first block that no longer accepts classical signatures"},
+                    {RPCResult::Type::NUM, "classical_blocks_left", /*optional=*/true, "(only present with classical_switchoff_height) blocks that can still include a spend of classical coins"},
                 }},
                 {RPCResult::Type::OBJ, "watchonly", /*optional=*/true, "watchonly balances (not present if wallet does not watch anything)",
                 {
                     {RPCResult::Type::STR_AMOUNT, "trusted", "trusted balance (outputs created by the wallet or confirmed outputs)"},
                     {RPCResult::Type::STR_AMOUNT, "untrusted_pending", "untrusted pending balance (outputs created by others that are in the mempool)"},
                     {RPCResult::Type::STR_AMOUNT, "immature", "balance from immature coinbase outputs"},
+                    {RPCResult::Type::STR_AMOUNT, "frozen", /*optional=*/true, "(only present once the post-quantum upgrade is active) watched coins in classical addresses after the switch-off. They are in none of the other watch-only balances"},
                 }},
             }
             },
@@ -509,6 +516,17 @@ RPCHelpMan getbalances()
         balances_mine.pushKV("trusted", ValueFromAmount(bal.m_mine_trusted));
         balances_mine.pushKV("untrusted_pending", ValueFromAmount(bal.m_mine_untrusted_pending));
         balances_mine.pushKV("immature", ValueFromAmount(bal.m_mine_immature));
+        // BTCOIL-PQ-001: what is still to migrate before the classical switch-off, and what it froze.
+        if (wallet.IsPQActive()) {
+            balances_mine.pushKV("classical", ValueFromAmount(bal.m_mine_classical));
+            balances_mine.pushKV("classical_immature", ValueFromAmount(bal.m_mine_classical_immature));
+            balances_mine.pushKV("frozen", ValueFromAmount(bal.m_mine_frozen));
+            if (!wallet.IsPQECOff()) balances_mine.pushKV("mweb_exit", ValueFromAmount(bal.m_mine_mweb_exit));
+            if (bal.m_pq_ec_off_height >= 0) {
+                balances_mine.pushKV("classical_switchoff_height", bal.m_pq_ec_off_height);
+                balances_mine.pushKV("classical_blocks_left", bal.m_pq_blocks_left);
+            }
+        }
         if (wallet.IsWalletFlagSet(WALLET_FLAG_AVOID_REUSE)) {
             // If the AVOID_REUSE flag is set, bal has been set to just the un-reused address balance. Get
             // the total balance, and then subtract bal to get the reused address balance.
@@ -523,6 +541,7 @@ RPCHelpMan getbalances()
         balances_watchonly.pushKV("trusted", ValueFromAmount(bal.m_watchonly_trusted));
         balances_watchonly.pushKV("untrusted_pending", ValueFromAmount(bal.m_watchonly_untrusted_pending));
         balances_watchonly.pushKV("immature", ValueFromAmount(bal.m_watchonly_immature));
+        if (wallet.IsPQActive()) balances_watchonly.pushKV("frozen", ValueFromAmount(bal.m_watchonly_frozen));
         balances.pushKV("watchonly", balances_watchonly);
     }
     return balances;

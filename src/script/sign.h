@@ -125,4 +125,15 @@ bool IsSegWitOutput(const SigningProvider& provider, const CScript& script);
 /** Sign the CMutableTransaction */
 bool SignTransaction(CMutableTransaction& mtx, const SigningProvider* provider, const std::map<AnyOutputID, AnyCoin>& coins, int sighash, std::map<int, bilingual_str>& input_errors);
 
+/** BTCOIL-PQ-001: errors SignTransaction reports for a post-quantum (P2MR) input, which it never signs itself
+ *  and whose witness it keeps as it is. */
+extern const char* const PQ_INPUT_NOT_SIGNED;
+extern const char* const PQ_INPUT_NOT_CHECKED;
+
+/** BTCOIL-PQ-001: check every input of a signed transaction with the standard flags plus `flags` (the
+ *  post-quantum flags of the next block: SCRIPT_VERIFY_P2MR, and SCRIPT_VERIFY_NO_EC after the switch-off).
+ *  Post-quantum inputs are checked with the previous outputs of all inputs, which their signature hash needs.
+ *  Sets or clears the error of each input; returns true if all of them verify. */
+bool VerifySignedInputs(const CMutableTransaction& mtx, const std::map<AnyOutputID, AnyCoin>& coins, unsigned int flags, std::map<int, bilingual_str>& input_errors);
+
 #endif // BITCOINOIL_SCRIPT_SIGN_H

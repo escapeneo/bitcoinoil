@@ -252,14 +252,21 @@ void TxList::List_Debit(std::vector<WalletTxRecord>& tx_records, const CWalletTx
 
 void TxList::List_SelfSend(std::vector<WalletTxRecord>& tx_records, const CWalletTx& wtx, const wallet::isminefilter& filter_ismine)
 {
+    // Show where the coins were sent, not the change that came back with them: with a single
+    // destination its label can be shown (as for a post-quantum migration). If every output is
+    // change, list them all. Ported from the Shibacoin post-quantum work.
     std::string address;
-    for (const AnyOutput& output : wtx.GetTxOutputs()) {
-        if (!output.IsMWEB() && output.GetScriptPubKey().IsMWEBPegin()) {
-            continue;
-        }
+    for (const bool skip_change : {true, false}) {
+        for (const AnyOutput& output : wtx.GetTxOutputs()) {
+            if (!output.IsMWEB() && output.GetScriptPubKey().IsMWEBPegin()) {
+                continue;
+            }
+            if (skip_change && OutputIsChange(m_wallet, wtx, output.GetID())) continue;
 
-        if (!address.empty()) address += ", ";
-        address += GetAddress(output).Encode();
+            if (!address.empty()) address += ", ";
+            address += GetAddress(output).Encode();
+        }
+        if (!address.empty() || !wtx.GetMWEBPegouts().empty()) break;
     }
 
     for (const auto& pegout_entry : wtx.GetMWEBPegouts()) {

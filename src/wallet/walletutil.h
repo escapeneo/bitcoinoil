@@ -77,6 +77,10 @@ enum WalletFlags : uint64_t {
 
     //! Indicates that the wallet needs an external signer
     WALLET_FLAG_EXTERNAL_SIGNER = (1ULL << 35),
+
+    //! BTCOIL-PQ-001: the wallet holds post-quantum (P2MR + SLH-DSA) keys. In the upper section, so
+    //! software that does not know about them refuses to open the wallet instead of ignoring them.
+    WALLET_FLAG_PQ_KEYS = (1ULL << 36),
 };
 
 //! Get the path of the wallet directory.

@@ -80,6 +80,64 @@ fuzzer's own arguments:
 $ FUZZ=address_deserialize_v2 src/test/fuzz/fuzz -runs=1 fuzz_seed_corpus/address_deserialize_v2 --checkaddrman=5 --printtoconsole=1
 ```
 
+## Post-quantum (P2MR) target
+
+[`p2mr`](../src/test/fuzz/p2mr.cpp) fuzzes BTCOIL-PQ-001 spends (witness v2, SLH-DSA leaf 0xc2). It checks
+that a correctly signed input stops verifying after any single change to its witness, the transaction or the
+outputs it spends, and that arbitrary programs, witnesses and SLH-DSA inputs never crash and never verify
+by accident. Half of the inputs commit the program to the fuzzed leaf, so the leaf code (post-quantum leaf,
+script leaf, unknown leaf version, tree of depth 0) runs instead of stopping at the program mismatch. Every
+input is also checked with `SCRIPT_VERIFY_NO_EC`, which may only make a spend invalid, never valid.
+
+```sh
+$ FUZZ=p2mr src/test/fuzz/fuzz
+```
+
+The SLH-DSA code is plain C (`src/crypto/slhdsa/*.c`). `--with-sanitizers` passes the sanitizer flags to the
+C++ files only, so for coverage of those files and to sanitize them, configure with
+`CFLAGS="-fsanitize=address,undefined,fuzzer-no-link"` as well.
+
+### BitcoinOil (BTCO): build recipe on macOS (Apple silicon, Homebrew llvm@22)
+
+Tested on macOS 26 (arm64) with Homebrew `llvm@22` (clang 22.1.8). Use a separate worktree, never the tree of
+your normal build (an in-tree configure blocks out-of-tree builds and the sanitizer objects would replace the
+normal ones):
+
+```sh
+git worktree add --detach ../fuzz-wt HEAD
+cd ../fuzz-wt
+L=/opt/homebrew/opt/llvm@22
+./autogen.sh
+./configure CC=$L/bin/clang CXX=$L/bin/clang++ \
+  --enable-fuzz --with-sanitizers=fuzzer,address,undefined \
+  --without-gui --without-bdb --disable-bench \
+  CFLAGS="-O1 -g -fsanitize=address,undefined,fuzzer-no-link" \
+  LDFLAGS="-L$L/lib/c++ -L$L/lib/unwind -lunwind -Wl,-rpath,$L/lib/c++ -Wl,-rpath,$L/lib/unwind" \
+  PKG_CONFIG_PATH=/path/to/deps/prefix/lib/pkgconfig   # where boost, libevent, fmt etc. are installed
+make -j"$(sysctl -n hw.ncpu)" -C src test/fuzz/fuzz
+```
+
+- `CFLAGS` instruments and sanitizes the SLH-DSA C files (see above).
+- `LDFLAGS`: libFuzzer from Homebrew llvm is built against llvm's own libc++, not the one in the macOS SDK. Link
+  that libc++ and libunwind, and set an rpath so the binary finds them at run time (`otool -L
+  src/test/fuzz/fuzz` must list `$L/lib/c++/libc++.1.dylib`).
+- The binary is only `src/test/fuzz/fuzz`; `--enable-fuzz` builds nothing else.
+
+Run a target with a corpus directory (keep corpora out of the repository):
+
+```sh
+mkdir -p ~/btco-fuzz/p2mr ~/btco-fuzz/artifacts
+FUZZ=p2mr src/test/fuzz/fuzz -fork=8 -max_total_time=600 -artifact_prefix=$HOME/btco-fuzz/artifacts/ ~/btco-fuzz/p2mr
+```
+
+Keep the corpus and the working directory on a fast internal disk. On a slow external volume libFuzzer spent most
+of its time waiting for file I/O (about 0.6 s per execution, nearly no CPU). The p2mr target runs SLH-DSA under
+ASan and UBSan, so loading a seed corpus of a few thousand inputs takes minutes before fuzzing starts.
+
+Other targets that reach post-quantum code: `script_flags` (the interpreter, P2MR flag included), `psbt` (the
+P2MR PSBT fields). `script`, `script_sign` and `descriptor_parse` cover the surrounding classical code (descriptors
+have no P2MR form yet).
+
 ## Fuzzing corpora
 
 The project's collection of seed corpora is found in the [`bitcoinoil-core/qa-assets`](https://github.com/bitcoinoil-core/qa-assets) repo.

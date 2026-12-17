@@ -6,6 +6,7 @@
 
 #include <base58.h>
 #include <bech32.h>
+#include <support/cleanse.h>
 #include <util/strencodings.h>
 
 #include <algorithm>
@@ -275,6 +276,7 @@ CExtPubKey DecodeExtPubKey(const std::string& str)
             key.Decode(data.data() + prefix.size());
         }
     }
+    memory_cleanse(data.data(), data.size());
     return key;
 }
 
@@ -298,6 +300,7 @@ CExtKey DecodeExtKey(const std::string& str)
             key.Decode(data.data() + prefix.size());
         }
     }
+    memory_cleanse(data.data(), data.size());
     return key;
 }
 

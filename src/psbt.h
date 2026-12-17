@@ -2415,6 +2415,20 @@ void UpdatePSBTOutput(const SigningProvider& provider, PartiallySignedTransactio
  */
 util::Result<CMutableTransaction> FinalizePSBT(PartiallySignedTransaction& psbtx);
 
+/** BTCOIL-PQ-001: why a PSBT cannot be reported complete from the post-quantum switch-off height. */
+struct PSBTECOffProblem {
+    enum Kind {
+        INVALID,       //!< a non-MWEB input is frozen (ClassifySpendAfterECOff): never valid
+        UNKNOWN_UTXO,  //!< a non-MWEB input has no UTXO information, and its final witness does not settle it
+        UNKNOWN_FINAL, //!< a non-MWEB input has no final scriptSig or witness yet
+    } kind;
+    std::string message;
+};
+/** BTCOIL-PQ-001: the first problem that keeps the PSBT from being a valid transaction from the switch-off height,
+ *  or nullopt (every non-MWEB input VALID). An invalid input wins over an unknown one. Callers apply it only when
+ *  the next block is at or past the switch-off; an unknown input is never complete. */
+std::optional<PSBTECOffProblem> PSBTInvalidAfterECOff(const PartiallySignedTransaction& psbtx);
+
 /**
  * Combines PSBTs with the same underlying transaction, resulting in a single PSBT with all partial signatures from each input.
  *

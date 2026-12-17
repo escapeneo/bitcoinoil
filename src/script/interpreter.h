@@ -143,6 +143,17 @@ enum : uint32_t {
     // Making unknown public key versions (in BIP 342 scripts) non-standard
     SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PUBKEYTYPE = (1U << 20),
 
+    // BTCO BTCOIL-PQ-001: validate Pay-to-Merkle-Root (BIP 360, witness v2) spends
+    SCRIPT_VERIFY_P2MR = (1U << 21),
+
+    // BTCO BTCOIL-PQ-001: secp256k1 signatures are switched off and every spend must be authorised by a
+    // post-quantum signature. Only two kinds of output can be spent: a P2MR output through a positive-depth
+    // post-quantum leaf (0xc2), and the MWEB HogAddr (spent by the next HogEx under the MWEB rules).
+    // Everything else fails, including outputs that need no signature at all (so nothing is left for
+    // anyone to take): legacy, P2SH, witness v0/v1, unknown witness versions, depth-0 P2MR trees and
+    // P2MR tapscript or unknown leaves. Implies SCRIPT_VERIFY_P2MR.
+    SCRIPT_VERIFY_NO_EC = (1U << 22),
+
     // Constants to point to the highest flag in use. Add new flags above this line.
     //
     SCRIPT_VERIFY_END_MARKER
@@ -193,6 +204,7 @@ enum class SigVersion
     WITNESS_V0 = 1,  //!< Witness v0 (P2WPKH and P2WSH); see BIP 141
     TAPROOT = 2,     //!< Witness v1 with 32-byte program, not BIP16 P2SH-wrapped, key path spending; see BIP 341
     TAPSCRIPT = 3,   //!< Witness v1 with 32-byte program, not BIP16 P2SH-wrapped, script path spending, leaf version 0xc0; see BIP 342
+    P2MR_PQ = 4,     //!< Witness v2 (P2MR) post-quantum single-key leaf, leaf version 0xc2; BTCOIL-PQ-001
 };
 
 struct ScriptExecutionData
@@ -235,6 +247,20 @@ static constexpr size_t TAPROOT_CONTROL_NODE_SIZE = 32;
 static constexpr size_t TAPROOT_CONTROL_MAX_NODE_COUNT = 128;
 static constexpr size_t TAPROOT_CONTROL_MAX_SIZE = TAPROOT_CONTROL_BASE_SIZE + TAPROOT_CONTROL_NODE_SIZE * TAPROOT_CONTROL_MAX_NODE_COUNT;
 
+// BIP 360 Pay-to-Merkle-Root (P2MR): native witness v2, 32-byte program = script tree Merkle root.
+// The control block is 1 + 32*m bytes (no internal key); the low bit of c[0] must be 1.
+static constexpr int P2MR_WITNESS_VERSION = 2;
+static constexpr size_t WITNESS_V2_P2MR_SIZE = 32;
+static constexpr size_t P2MR_CONTROL_BASE_SIZE = 1;
+static constexpr size_t P2MR_CONTROL_MAX_SIZE = P2MR_CONTROL_BASE_SIZE + TAPROOT_CONTROL_NODE_SIZE * TAPROOT_CONTROL_MAX_NODE_COUNT;
+
+// BTCOIL-PQ-001 post-quantum single-key leaf (P2MR leaf version 0xc2).
+// Leaf "script" = algorithm byte || public key. Witness = [signature, leaf, control block].
+// No script is executed: exactly one signature check over the BIP 341/342-style sighash
+// (ext_flag 1, key_version 1, SIGHASH_DEFAULT only). Unknown algorithm bytes are invalid.
+static constexpr uint8_t P2MR_LEAF_PQ = 0xc2;
+static constexpr uint8_t PQ_ALG_SLHDSA_SHA2_128S = 0x01;
+
 extern const HashWriter HASHER_TAPSIGHASH; //!< Hasher with tag "TapSighash" pre-fed to it.
 extern const HashWriter HASHER_TAPLEAF;    //!< Hasher with tag "TapLeaf" pre-fed to it.
 extern const HashWriter HASHER_TAPBRANCH;  //!< Hasher with tag "TapBranch" pre-fed to it.
@@ -251,6 +277,11 @@ public:
     }
 
     virtual bool CheckSchnorrSignature(Span<const unsigned char> sig, Span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const
+    {
+        return false;
+    }
+
+    virtual bool CheckPQSignature(uint8_t alg, Span<const unsigned char> sig, Span<const unsigned char> pubkey, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const
     {
         return false;
     }
@@ -293,12 +324,15 @@ private:
 protected:
     virtual bool VerifyECDSASignature(const std::vector<unsigned char>& vchSig, const CPubKey& vchPubKey, const uint256& sighash) const;
     virtual bool VerifySchnorrSignature(Span<const unsigned char> sig, const XOnlyPubKey& pubkey, const uint256& sighash) const;
+    //! BTCOIL-PQ-001: verify an SLH-DSA-SHA2-128s signature (sizes already checked by CheckPQSignature).
+    virtual bool VerifyPQSignature(Span<const unsigned char> sig, Span<const unsigned char> pubkey, const uint256& sighash) const;
 
 public:
     GenericTransactionSignatureChecker(const T* txToIn, unsigned int nInIn, const CAmount& amountIn, MissingDataBehavior mdb) : txTo(txToIn), m_mdb(mdb), nIn(nInIn), amount(amountIn), txdata(nullptr) {}
     GenericTransactionSignatureChecker(const T* txToIn, unsigned int nInIn, const CAmount& amountIn, const PrecomputedTransactionData& txdataIn, MissingDataBehavior mdb) : txTo(txToIn), m_mdb(mdb), nIn(nInIn), amount(amountIn), txdata(&txdataIn) {}
     bool CheckECDSASignature(const std::vector<unsigned char>& scriptSig, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const override;
     bool CheckSchnorrSignature(Span<const unsigned char> sig, Span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override;
+    bool CheckPQSignature(uint8_t alg, Span<const unsigned char> sig, Span<const unsigned char> pubkey, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override;
     bool CheckLockTime(const CScriptNum& nLockTime) const override;
     bool CheckSequence(const CScriptNum& nSequence) const override;
 };
@@ -324,6 +358,11 @@ public:
         return m_checker.CheckSchnorrSignature(sig, pubkey, sigversion, execdata, serror);
     }
 
+    bool CheckPQSignature(uint8_t alg, Span<const unsigned char> sig, Span<const unsigned char> pubkey, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override
+    {
+        return m_checker.CheckPQSignature(alg, sig, pubkey, execdata, serror);
+    }
+
     bool CheckLockTime(const CScriptNum& nLockTime) const override
     {
         return m_checker.CheckLockTime(nLockTime);
@@ -342,6 +381,22 @@ uint256 ComputeTapbranchHash(Span<const unsigned char> a, Span<const unsigned ch
 /** Compute the BIP341 taproot script tree Merkle root from control block and leaf hash.
  *  Requires control block to have valid length (33 + k*32, with k in {0,1,..,128}). */
 uint256 ComputeTaprootMerkleRoot(Span<const unsigned char> control, const uint256& tapleaf_hash);
+
+/** Compute the BIP 360 P2MR Merkle root from a P2MR control block (siblings start at byte 1) and a tapleaf hash. */
+uint256 ComputeP2MRMerkleRoot(Span<const unsigned char> control, const uint256& tapleaf_hash);
+
+/** BTCOIL-PQ-001: how one input fares from the EC switch-off (SCRIPT_VERIFY_NO_EC), judged without running scripts. */
+enum class PQSpendAfterECOff {
+    VALID,   //!< a P2MR spend through a post-quantum signature leaf below the root (or the MWEB HogAddr)
+    FROZEN,  //!< never valid any more: a classical output, or a P2MR spend that is not such a leaf
+    UNKNOWN, //!< cannot be told: no spent output known, or no final scriptSig/witness yet
+};
+/** Shared by finalizepsbt, analyzepsbt, the wallet's PSBT complete check and auto-abandon. spent_script is the
+ *  spent output's scriptPubKey or nullptr when unknown; script_sig and witness are the final ones (empty if
+ *  not final). The witness is parsed as VerifyWitnessProgram does (optional annex, control block, leaf).
+ *  A final scriptSig, or a final witness that is not a post-quantum leaf, is frozen whatever the spent output
+ *  (a native P2MR spend has an empty scriptSig). */
+PQSpendAfterECOff ClassifySpendAfterECOff(const CScript* spent_script, const CScript& script_sig, const CScriptWitness& witness);
 
 bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& script, unsigned int flags, const BaseSignatureChecker& checker, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* error = nullptr);
 bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& script, unsigned int flags, const BaseSignatureChecker& checker, SigVersion sigversion, ScriptError* error = nullptr);

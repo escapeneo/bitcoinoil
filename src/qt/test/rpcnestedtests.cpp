@@ -114,6 +114,10 @@ void RPCNestedTests::rpcNestedTests()
     QVERIFY(filtered == "signmessagewithprivkey(…)");
     RPCConsole::RPCParseCommandLine(nullptr, result, "signmessagewithprivkey abc,def", false, &filtered);
     QVERIFY(filtered == "signmessagewithprivkey(…)");
+    RPCConsole::RPCParseCommandLine(nullptr, result, "importpqsecret 00112233 0 0", false, &filtered);
+    QVERIFY(filtered == "importpqsecret(…)");
+    RPCConsole::RPCParseCommandLine(nullptr, result, "exportpqsecret", false, &filtered);
+    QVERIFY(filtered == "exportpqsecret(…)");
     RPCConsole::RPCParseCommandLine(nullptr, result, "signrawtransactionwithkey(abc)", false, &filtered);
     QVERIFY(filtered == "signrawtransactionwithkey(…)");
     RPCConsole::RPCParseCommandLine(nullptr, result, "walletpassphrase(help())", false, &filtered);

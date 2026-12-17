@@ -1350,8 +1350,9 @@ class SegWitTest(BitcoinOilTestFramework):
         assert_equal(len(self.nodes[1].getrawmempool()), 0)
         for version in list(range(OP_1, OP_16 + 1)) + [OP_0]:
             # First try to spend to a future version segwit script_pubkey.
-            if version == OP_1 or version == OP_9:
-                # Don't use 32-byte v1 witness (used by Taproot; see BIP 341) or v9 witness (used by MWEB)
+            if version == OP_1 or version == OP_2 or version == OP_9:
+                # Don't use 32-byte v1 witness (used by Taproot; see BIP 341), v2 witness (P2MR, BIP 360:
+                # not relayed before the post-quantum upgrade activates) or v9 witness (used by MWEB)
                 script_pubkey = CScript([CScriptOp(version), witness_hash + b'\x00'])
             else:
                 script_pubkey = CScript([CScriptOp(version), witness_hash])
@@ -1368,7 +1369,7 @@ class SegWitTest(BitcoinOilTestFramework):
 
         # Finally, verify that version 0 -> version 2 transactions
         # are standard
-        script_pubkey = CScript([CScriptOp(OP_2), witness_hash])
+        script_pubkey = CScript([CScriptOp(OP_2), witness_hash + b'\x00'])  # 33 bytes: not P2MR
         tx2 = CTransaction()
         tx2.vin = [CTxIn(COutPoint(tx.sha256, 0), b"")]
         tx2.vout = [CTxOut(tx.vout[0].nValue - 1000, script_pubkey)]

@@ -5,6 +5,7 @@
 #ifndef BITCOIN_RPC_AUXPOW_MINER_H
 #define BITCOIN_RPC_AUXPOW_MINER_H
 
+#include <consensus/params.h>
 #include <node/miner.h>
 #include <rpc/request.h>
 #include <script/script.h>
@@ -28,6 +29,21 @@ namespace auxpow_tests
 {
 class AuxpowMinerForTest;
 }
+
+/**
+ * BTCOIL-PQ-001: throws a JSONRPCError if the coinbase script is not allowed
+ * at the given block height (P2MR before PQHeight, non-P2MR from Phase A).
+ */
+void CheckPQCoinbaseScript (const Consensus::Params& params, int height,
+                            const CScript& scriptPubKey);
+
+/**
+ * The age in seconds after which the auxpow mining RPCs renew the work for a
+ * block of the given height while the tip does not change:  20 minutes, or
+ * less where the ASERT half-life is shorter than that (never less than the
+ * block interval).  RPC behaviour only, not a consensus rule.
+ */
+int64_t AuxWorkMaxAge (const Consensus::Params& params, int height);
 
 /**
  * This class holds "global" state used to construct blocks for the auxpow

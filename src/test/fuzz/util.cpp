@@ -179,6 +179,14 @@ CTxDestination ConsumeTxDestination(FuzzedDataProvider& fuzzed_data_provider) no
             tx_destination = WitnessV1Taproot{XOnlyPubKey{ConsumeUInt256(fuzzed_data_provider)}};
         },
         [&] {
+            // MWEB destination: two 33-byte public keys (not checked to be on the curve).
+            std::vector<uint8_t> scan{fuzzed_data_provider.ConsumeBytes<uint8_t>(33)};
+            std::vector<uint8_t> spend{fuzzed_data_provider.ConsumeBytes<uint8_t>(33)};
+            scan.resize(33);
+            spend.resize(33);
+            tx_destination = StealthAddress{PublicKey{scan.data()}, PublicKey{spend.data()}};
+        },
+        [&] {
             WitnessUnknown witness_unknown{};
             witness_unknown.version = fuzzed_data_provider.ConsumeIntegralInRange(2, 16);
             std::vector<uint8_t> witness_unknown_program_1{fuzzed_data_provider.ConsumeBytes<uint8_t>(40)};

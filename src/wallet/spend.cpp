@@ -279,7 +279,10 @@ CoinsResult AvailableCoins(const CWallet& wallet,
             }
 
             if (output_id.IsMWEB()) {
-                const bool spendable = (mine & ISMINE_SPENDABLE) != ISMINE_NO;
+                // BTCOIL-PQ-001: MWEB is paused from PQHeight. MWEB coins can only be pegged out to P2MR during the
+                // exit window, by exitmweb (which sets m_pq_mweb_exit); after the switch-off they are frozen.
+                const bool mweb_allowed = !wallet.IsPQActive() || (coinControl && coinControl->m_pq_mweb_exit && wallet.IsPQMWEBExitWindow());
+                const bool spendable = (mine & ISMINE_SPENDABLE) != ISMINE_NO && mweb_allowed;
                 const bool solvable = spendable || (mine & ISMINE_WATCH_ONLY) != ISMINE_NO;
                 if (!spendable && only_spendable) {
                     continue;
@@ -306,6 +309,9 @@ CoinsResult AvailableCoins(const CWallet& wallet,
                 // it is safe to assume that this input is solvable if input_bytes is greater -1.
                 bool solvable = input_bytes > -1;
                 bool spendable = ((mine & ISMINE_SPENDABLE) != ISMINE_NO) || (((mine & ISMINE_WATCH_ONLY) != ISMINE_NO) && (coinControl && coinControl->fAllowWatchOnly && solvable));
+                // BTCOIL-PQ-001: after the EC switch-off only P2MR outputs can be spent. Everything else
+                // is frozen by consensus, so it must not be selected (the transaction would be invalid).
+                if (wallet.IsPQECOff() && !txout.scriptPubKey.IsPayToMerkleRoot()) spendable = false;
 
                 // Filter by spendable outputs only
                 if (!spendable && only_spendable) continue;
@@ -652,6 +658,11 @@ std::optional<SelectionResult> SelectCoins(const CWallet& wallet, CoinsResult& a
             txout = output.GetTxOut();
         }
 
+        // BTCOIL-PQ-001: a preset input must still be spendable under the next block's rules.
+        if (wallet.IsPQECOff() && !txout.scriptPubKey.IsPayToMerkleRoot()) {
+            return std::nullopt; // frozen by the EC switch-off
+        }
+
         if (input_bytes == -1) {
             input_bytes = CalculateMaximumSignedInputSize(txout, outpoint, &coin_control.m_external_provider, wallet.CanGrindR(), &coin_control);
         }
@@ -874,6 +885,26 @@ util::Result<CreatedTransactionResult> CreateTransaction(
         return util::Error{_("Transaction must have at least one recipient")};
     }
 
+    // BTCOIL-PQ-001: refuse payments the network would reject or that would be unsafe.
+    {
+        LOCK(wallet.cs_wallet);
+        const bool pq_active = wallet.IsPQActive();
+        const bool phase_a = wallet.IsPQPhaseA();
+        for (const CRecipient& recipient : vecSend) {
+            if (recipient.IsMWEB()) {
+                if (pq_active) return util::Error{_("MWEB is paused by the post-quantum upgrade: payments to MWEB addresses are not possible")};
+                continue;
+            }
+            const CScript& script = recipient.GetScript();
+            if (!pq_active && script.IsPayToMerkleRoot()) {
+                return util::Error{_("Post-quantum (P2MR) addresses cannot be paid before the post-quantum upgrade activates: until then anyone could spend such an output")};
+            }
+            if (phase_a && !script.IsPayToMerkleRoot() && !script.IsUnspendable()) {
+                return util::Error{_("Since the post-quantum upgrade, payments can only be sent to post-quantum (P2MR) addresses")};
+            }
+        }
+    }
+
     if (std::any_of(vecSend.cbegin(), vecSend.cend(), [](const auto& recipient){ return recipient.nAmount < 0; })) {
         return util::Error{_("Transaction amounts must not be negative")};
     }
@@ -894,12 +925,27 @@ util::Result<CreatedTransactionResult> CreateTransaction(
     TRACE4(coin_selection, normal_create_tx_internal, wallet.GetName().c_str(), bool(res),
            res ? res->fee : 0, res ? res->change_pos : 0);
     if (!res) return res;
+    // BTCOIL-PQ-001: check the finished transaction, not only the requested recipients: change (also a
+    // custom change address, or one inherited by a fee bump) must obey the same rules.
+    const auto check_outputs = [&wallet](const CreatedTransactionResult& r) EXCLUSIVE_LOCKS_REQUIRED(!wallet.cs_wallet) {
+        LOCK(wallet.cs_wallet);
+        return wallet.CheckPQOutputRules(r.tx);
+    };
+    if (const auto error = check_outputs(*res)) return util::Error{*error};
     const auto& txr_ungrouped = *res;
     // try with avoidpartialspends unless it's enabled already
     if (txr_ungrouped.fee > 0 /* 0 means non-functional fee rate estimation */ && wallet.m_max_aps_fee > -1 && !coin_control.m_avoid_partial_spends) {
         TRACE1(coin_selection, attempting_aps_create_tx, wallet.GetName().c_str());
         CCoinControl tmp_cc = coin_control;
         tmp_cc.m_avoid_partial_spends = true;
+        // BTCOIL-PQ-001: only one of the two transactions is used. Let the alternative pay post-quantum change to
+        // the same address instead of reserving (and keeping) another change index; classical keys behave as before.
+        CTxDestination first_change;
+        if (txr_ungrouped.change_pos.IsBTC() && std::holds_alternative<CNoDestination>(coin_control.destChange) &&
+            txr_ungrouped.tx.vout[txr_ungrouped.change_pos.ToBTC()].scriptPubKey.IsPayToMerkleRoot() &&
+            ExtractDestination(txr_ungrouped.tx.vout[txr_ungrouped.change_pos.ToBTC()].scriptPubKey, first_change)) {
+            tmp_cc.destChange = first_change;
+        }
         auto txr_grouped = TxBuilder::New(wallet, tmp_cc, vecSend, opt_change_pos)->Build(nVersion, nLockTime, sign);
         // if fee of this alternative one is within the range of the max fee, we use this one
         const bool use_aps{txr_grouped.has_value() ? (txr_grouped->fee <= txr_ungrouped.fee + wallet.m_max_aps_fee) : false};
@@ -908,7 +954,7 @@ util::Result<CreatedTransactionResult> CreateTransaction(
         if (txr_grouped) {
             wallet.WalletLogPrintf("Fee non-grouped = %lld, grouped = %lld, using %s\n",
                 txr_ungrouped.fee, txr_grouped->fee, use_aps ? "grouped" : "non-grouped");
-            if (use_aps) return txr_grouped;
+            if (use_aps && !check_outputs(*txr_grouped)) return txr_grouped;
         }
     }
     return res;

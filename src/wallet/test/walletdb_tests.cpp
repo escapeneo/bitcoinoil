@@ -184,5 +184,15 @@ BOOST_AUTO_TEST_CASE(walletdb_legacy_locked_utxo)
     BOOST_CHECK(wallet.IsLockedCoin(outpoint));
 }
 
+BOOST_AUTO_TEST_CASE(walletdb_pq_records_are_key_types)
+{
+    // Salvage keeps only key types: every post-quantum record, including the commitment, the origin of the
+    // secret and the record of a missed rescan, must survive it.
+    for (const std::string& type : {DBKeys::PQ_SECRET, DBKeys::PQ_CSECRET, DBKeys::PQ_CHECK, DBKeys::PQ_KEY, DBKeys::PQ_NEXT,
+                                    DBKeys::PQ_KEYSHASH, DBKeys::PQ_ORIGIN, DBKeys::PQ_RESCAN}) {
+        BOOST_CHECK_MESSAGE(WalletBatch::IsKeyType(type), type);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace wallet

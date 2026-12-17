@@ -165,7 +165,9 @@ void ScriptToUniv(const CScript& script, UniValue& out, bool include_hex, bool i
     if (include_address && ExtractDestination(script, address) && type != TxoutType::PUBKEY) {
         out.pushKV("address", EncodeDestination(address));
     }
-    out.pushKV("type", GetTxnOutputType(type));
+    // BTCOIL-PQ-001: report Pay-to-Merkle-Root (BIP 360, witness v2 with a 32-byte program) under its own
+    // name. Internally it is still solved as an unknown witness program; only the reported name differs.
+    out.pushKV("type", script.IsPayToMerkleRoot() ? std::string{"witness_v2_p2mr"} : GetTxnOutputType(type));
 }
 
 void TxToUniv(const CTransaction& tx, const uint256& block_hash, UniValue& entry, bool include_hex, int serialize_flags, const CTxUndo* txundo, TxVerbosity verbosity)

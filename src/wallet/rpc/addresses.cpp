@@ -9,6 +9,7 @@
 #include <util/translation.h>
 #include <wallet/receive.h>
 #include <wallet/rpc/util.h>
+#include <wallet/pqscriptpubkeyman.h>
 #include <wallet/wallet.h>
 
 #include <univalue.h>
@@ -22,7 +23,7 @@ RPCHelpMan getnewaddress()
                 "so payments received with the address will be associated with 'label'.\n",
                 {
                     {"label", RPCArg::Type::STR, RPCArg::Default{""}, "The label name for the address to be linked to. It can also be set to the empty string \"\" to represent the default label. The label does not need to exist, it will be created if there is no label by the given name."},
-                    {"address_type", RPCArg::Type::STR, RPCArg::DefaultHint{"set by -addresstype"}, "The address type to use. Options are \"legacy\", \"p2sh-segwit\", \"bech32\", \"bech32m\", and \"mweb\"."},
+                    {"address_type", RPCArg::Type::STR, RPCArg::DefaultHint{"set by -addresstype"}, "The address type to use. Options are \"legacy\", \"p2sh-segwit\", \"bech32\", \"bech32m\", \"mweb\", and \"p2mr\" (post-quantum, only once the next block is at or above the post-quantum activation height). From that height on, every new address but an MWEB one is post-quantum (P2MR), whatever the type."},
                 },
                 RPCResult{
                     RPCResult::Type::STR, "address", "The new bitcoinoil address"
@@ -36,6 +37,10 @@ RPCHelpMan getnewaddress()
     std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
     if (!pwallet) return UniValue::VNULL;
 
+    // BTCOIL-PQ-001: the address type depends on the height of the next block, so the wallet must have
+    // processed the current tip before it chooses one.
+    pwallet->BlockUntilSyncedToCurrentChain();
+
     LOCK(pwallet->cs_wallet);
 
     if (!pwallet->CanGetAddresses()) {
@@ -46,6 +51,15 @@ RPCHelpMan getnewaddress()
     const std::string label{LabelFromValue(request.params[0])};
 
     OutputType output_type = pwallet->m_default_address_type;
+    if (!request.params[1].isNull() && request.params[1].get_str() == "p2mr") {
+        // BTCOIL-PQ-001: a post-quantum address, available from the block before PQHeight (the next block
+        // validates P2MR). Earlier it is refused: coins sent to it would not be protected.
+        auto op_dest = pwallet->GetNewPQDestination(label);
+        if (!op_dest) {
+            throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(op_dest).original);
+        }
+        return EncodeDestination(*op_dest);
+    }
     if (!request.params[1].isNull()) {
         std::optional<OutputType> parsed = ParseOutputType(request.params[1].get_str());
         if (!parsed) {
@@ -72,7 +86,7 @@ RPCHelpMan getrawchangeaddress()
                 "\nReturns a new BitcoinOil address, for receiving change.\n"
                 "This is for use with raw transactions, NOT normal use.\n",
                 {
-                    {"address_type", RPCArg::Type::STR, RPCArg::DefaultHint{"set by -changetype"}, "The address type to use. Options are \"legacy\", \"p2sh-segwit\", \"bech32\", \"bech32m\", and \"mweb\"."},
+                    {"address_type", RPCArg::Type::STR, RPCArg::DefaultHint{"set by -changetype"}, "The address type to use. Options are \"legacy\", \"p2sh-segwit\", \"bech32\", \"bech32m\", \"mweb\", and \"p2mr\" (post-quantum, only once the next block is at or above the post-quantum activation height). From that height on, every new change address but an MWEB one is post-quantum (P2MR), whatever the type."},
                 },
                 RPCResult{
                     RPCResult::Type::STR, "address", "The address"
@@ -86,6 +100,10 @@ RPCHelpMan getrawchangeaddress()
     std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
     if (!pwallet) return UniValue::VNULL;
 
+    // BTCOIL-PQ-001: the address type depends on the height of the next block, so the wallet must have
+    // processed the current tip before it chooses one.
+    pwallet->BlockUntilSyncedToCurrentChain();
+
     LOCK(pwallet->cs_wallet);
 
     if (!pwallet->CanGetAddresses(true)) {
@@ -93,7 +111,11 @@ RPCHelpMan getrawchangeaddress()
     }
 
     OutputType output_type = pwallet->m_default_change_type.value_or(pwallet->m_default_address_type);
-    if (!request.params[0].isNull()) {
+    if (!request.params[0].isNull() && request.params[0].get_str() == "p2mr") {
+        // BTCOIL-PQ-001: a post-quantum change address; from PQHeight every non-MWEB change address is one.
+        if (const auto error = pwallet->PQAddressesUnavailable()) throw JSONRPCError(RPC_WALLET_ERROR, error->original);
+        if (output_type == OutputType::MWEB) output_type = OutputType::BECH32;
+    } else if (!request.params[0].isNull()) {
         std::optional<OutputType> parsed = ParseOutputType(request.params[0].get_str());
         if (!parsed) {
             throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, strprintf("Unknown address type '%s'", request.params[0].get_str()));
@@ -312,7 +334,10 @@ RPCHelpMan addmultisigaddress()
 RPCHelpMan keypoolrefill()
 {
     return RPCHelpMan{"keypoolrefill",
-                "\nFills the keypool."+
+                "\nFills the keypool.\n"
+                "Post-quantum (P2MR) keys are derived ahead too. From " + strprintf("%d", CWallet::PQ_PREPARE_BLOCKS) + " blocks before the post-quantum\n"
+                "activation height, a wallet that has no post-quantum keys yet creates them, so that it can pay new P2MR\n"
+                "addresses (getauxblock) while locked after the upgrade."+
         HELP_REQUIRING_PASSPHRASE,
                 {
                     {"newsize", RPCArg::Type::NUM, RPCArg::DefaultHint{strprintf("%u, or as set by -keypool", DEFAULT_KEYPOOL_SIZE)}, "The new keypool size"},
@@ -342,9 +367,22 @@ RPCHelpMan keypoolrefill()
     }
 
     EnsureWalletIsUnlocked(*pwallet);
+    if (pwallet->IsPQPreparing() && !pwallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+        // BTCOIL-PQ-001: create the post-quantum keys ahead of the upgrade (no address is handed out).
+        auto pq = pwallet->GetOrCreatePQScriptPubKeyMan();
+        if (!pq) throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(pq).original);
+    }
     pwallet->TopUpKeyPool(kpSize);
 
-    if (pwallet->GetKeyPoolSize() < kpSize) {
+    // BTCOIL-PQ-001: a wallet without classical keys (a blank wallet with an imported post-quantum secret) has no
+    // classical pool to fill: its post-quantum keys were topped up above.
+    bool classical{false};
+    for (auto spk_man : pwallet->GetActiveScriptPubKeyMans()) {
+        if (spk_man->CanGetAddresses(KeyPurpose::EXTERNAL) || spk_man->CanGetAddresses(KeyPurpose::INTERNAL)) classical = true;
+    }
+    const PQScriptPubKeyMan* pq_man{pwallet->GetPQScriptPubKeyMan()};
+    const bool pq_only{!classical && pq_man && pq_man->IsSetUp()};
+    if (!pq_only && pwallet->GetKeyPoolSize() < kpSize) {
         throw JSONRPCError(RPC_WALLET_ERROR, "Error refreshing keypool.");
     }
 
@@ -482,7 +520,14 @@ public:
     }
 
     UniValue operator()(const WitnessV1Taproot& id) const { return UniValue(UniValue::VOBJ); }
-    UniValue operator()(const WitnessUnknown& id) const { return UniValue(UniValue::VOBJ); }
+    UniValue operator()(const WitnessUnknown& id) const
+    {
+        // "isscript" is not optional in the documented result. A witness v2 32-byte program is a
+        // P2MR script tree (BTCOIL-PQ-001); other unknown programs are reported as not a script.
+        UniValue obj(UniValue::VOBJ);
+        obj.pushKV("isscript", id.version == 2 && id.length == 32);
+        return obj;
+    }
 };
 
 static UniValue DescribeWalletAddress(const CWallet& wallet, const CTxDestination& dest)

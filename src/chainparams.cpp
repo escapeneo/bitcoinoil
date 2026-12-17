@@ -57,6 +57,23 @@ void ReadRegTestArgs(const ArgsManager& args, CChainParams::RegTestOptions& opti
         options.mweb_height = height;
     }
 
+    for (const auto& [name, target] : {std::pair{"-pqheight", &options.pq_height}, std::pair{"-pqphaseadelay", &options.pq_phase_a_delay}, std::pair{"-pqecoffdelay", &options.pq_ec_off_delay}}) {
+        if (!args.IsArgSet(name)) continue;
+        const std::string value = args.GetArg(name, "");
+        int32_t n;
+        if (!ParseInt32(value, &n) || n < 0 || n >= 100000000) {
+            throw std::runtime_error(strprintf("Invalid value (%s) for %s.", value, name));
+        }
+        *target = n;
+    }
+    if (options.pq_height && options.pq_phase_a_delay.value_or(Consensus::Params::PQ_DEFAULT_PHASE_A_DELAY) > options.pq_ec_off_delay.value_or(Consensus::Params::PQ_DEFAULT_EC_OFF_DELAY)) {
+        throw std::runtime_error("-pqphaseadelay must not be larger than -pqecoffdelay.");
+    }
+    if (options.pq_height && *options.pq_height + options.pq_phase_a_delay.value_or(Consensus::Params::PQ_DEFAULT_PHASE_A_DELAY) < 1) {
+        // The genesis block pays a classical script: Phase A cannot cover it.
+        throw std::runtime_error("Phase A (-pqheight plus -pqphaseadelay) must not start at the genesis block.");
+    }
+
     if (args.IsArgSet("-aserthalflife")) {
         const std::string value = args.GetArg("-aserthalflife", "");
         int64_t half_life;

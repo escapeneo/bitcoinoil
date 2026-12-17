@@ -755,6 +755,9 @@ bool IsSegWitOutput(const SigningProvider& provider, const CScript& script)
     return false;
 }
 
+const char* const PQ_INPUT_NOT_SIGNED = "Post-quantum (P2MR) input is not signed: sign it with the wallet that holds its key";
+const char* const PQ_INPUT_NOT_CHECKED = "Post-quantum (P2MR) input: not checked against the post-quantum rules";
+
 bool SignTransaction(CMutableTransaction& mtx, const SigningProvider* keystore, const std::map<AnyOutputID, AnyCoin>& coins, int nHashType, std::map<int, bilingual_str>& input_errors)
 {
     bool fHashSingle = ((nHashType & ~SIGHASH_ANYONECANPAY) == SIGHASH_SINGLE);
@@ -790,6 +793,14 @@ bool SignTransaction(CMutableTransaction& mtx, const SigningProvider* keystore, 
         const CScript& prevPubKey = txout.scriptPubKey;
         const CAmount& amount = txout.nValue;
 
+        if (prevPubKey.IsPayToMerkleRoot()) {
+            // BTCOIL-PQ-001: a post-quantum (P2MR) input is not signed here: its signature hash commits to the
+            // previous output of every input, and this signer would clear a witness that is already there (made
+            // by the wallet that holds its key). Keep the input as it is; VerifySignedInputs checks it.
+            input_errors[i] = Untranslated(txin.scriptWitness.IsNull() ? PQ_INPUT_NOT_SIGNED : PQ_INPUT_NOT_CHECKED);
+            continue;
+        }
+
         SignatureData sigdata = DataFromTransaction(mtx, i, txout);
         // Only sign SIGHASH_SINGLE if there's a corresponding output:
         if (!fHashSingle || (i < mtx.vout.size())) {
@@ -821,4 +832,55 @@ bool SignTransaction(CMutableTransaction& mtx, const SigningProvider* keystore, 
         }
     }
     return input_errors.empty();
+}
+
+bool VerifySignedInputs(const CMutableTransaction& mtx, const std::map<AnyOutputID, AnyCoin>& coins, unsigned int flags, std::map<int, bilingual_str>& input_errors)
+{
+    if (mtx.vin.empty()) return false;
+    // The post-quantum signature hash commits to the previous output of every input: all of them are needed.
+    std::vector<CTxOut> spent_outputs;
+    spent_outputs.reserve(mtx.vin.size());
+    for (unsigned int i = 0; i < mtx.vin.size(); ++i) {
+        const auto it = coins.find(mtx.vin[i].prevout);
+        if (it == coins.end() || it->second.IsSpent() || it->second.IsMWEB()) {
+            input_errors[i] = _("Input not found or already spent");
+            return false;
+        }
+        spent_outputs.push_back(it->second.ToBTC().out);
+    }
+    // A post-quantum signature hash commits to the amount of every input: with one of them unknown (an input
+    // given without "amount", allowed for a classical one) a P2MR input cannot be checked.
+    bool amounts_known{true};
+    for (const CTxOut& out : spent_outputs) amounts_known &= out.nValue != MAX_MONEY;
+    PrecomputedTransactionData txdata;
+    txdata.Init(mtx, std::vector<CTxOut>{spent_outputs}, /*force=*/true);
+    bool complete = true;
+    for (unsigned int i = 0; i < mtx.vin.size(); ++i) {
+        const bool is_p2mr = spent_outputs[i].scriptPubKey.IsPayToMerkleRoot();
+        if (spent_outputs[i].nValue == MAX_MONEY && !mtx.vin[i].scriptWitness.IsNull()) {
+            input_errors[i] = _("Missing amount");
+            complete = false;
+            continue;
+        }
+        if (is_p2mr && !amounts_known && !mtx.vin[i].scriptWitness.IsNull()) {
+            input_errors[i] = Untranslated("The amount of every input must be known to check a post-quantum input");
+            complete = false;
+            continue;
+        }
+        ScriptError serror = SCRIPT_ERR_OK;
+        const MutableTransactionSignatureChecker checker(&mtx, i, spent_outputs[i].nValue, txdata, MissingDataBehavior::FAIL);
+        if (VerifyScript(mtx.vin[i].scriptSig, spent_outputs[i].scriptPubKey, &mtx.vin[i].scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS | flags, checker, &serror)) {
+            input_errors.erase(i);
+        } else {
+            if (is_p2mr) {
+                input_errors[i] = Untranslated(mtx.vin[i].scriptWitness.IsNull() ? PQ_INPUT_NOT_SIGNED : ScriptErrorString(serror));
+            } else if (!input_errors.count(i) || serror == SCRIPT_ERR_EC_DISABLED) {
+                // Keep the classical signer's more specific message (for example a missing multisig signature),
+                // unless the input cannot be spent at all any more (the switch-off).
+                input_errors[i] = Untranslated(ScriptErrorString(serror));
+            }
+            complete = false;
+        }
+    }
+    return complete;
 }

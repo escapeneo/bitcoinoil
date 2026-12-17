@@ -40,6 +40,7 @@
 #include <warnings.h>
 
 #include <stdint.h>
+#include <limits>
 #include <string>
 #include <utility>
 
@@ -635,6 +636,11 @@ static RPCHelpMan getblocktemplate()
                 {RPCResult::Type::STR_HEX, "signet_challenge", /*optional=*/true, "Only on signet"},
                 {RPCResult::Type::STR_HEX, "default_witness_commitment", /*optional=*/true, "a valid witness commitment for the unmodified block template"},
                 {RPCResult::Type::STR_HEX, "mweb", /*optional=*/true, "the MWEB block serialized as hex"},
+                {RPCResult::Type::BOOL, "pq_p2mr_active", /*optional=*/true, "Only if the post-quantum upgrade is scheduled: true if this block is at or past pq_height, so that P2MR (witness v2) spends are validated and may be included"},
+                {RPCResult::Type::BOOL, "pq_coinbase_must_be_p2mr", /*optional=*/true, "Only if the post-quantum upgrade is scheduled: true if every output of this block, the coinbase included, must be post-quantum (P2MR), from Phase A"},
+                {RPCResult::Type::NUM, "pq_height", /*optional=*/true, "Only if the post-quantum upgrade is scheduled: first block where P2MR is validated and MWEB is paused"},
+                {RPCResult::Type::NUM, "pq_phase_a_height", /*optional=*/true, "Only if the post-quantum upgrade is scheduled: first block where every new output must be P2MR"},
+                {RPCResult::Type::NUM, "pq_ec_off_height", /*optional=*/true, "Only if the post-quantum upgrade is scheduled: first block where classical (ECDSA/Schnorr) spends are invalid"},
             }},
         },
         RPCExamples{
@@ -802,6 +808,11 @@ static RPCHelpMan getblocktemplate()
 
         // Create new block
         CScript scriptDummy = CScript() << OP_TRUE;
+        if (chainman.GetParams().GetConsensus().IsPQPhaseA(pindexPrevNew->nHeight + 1)) {
+            // BTCOIL-PQ-001: from Phase A every output must be P2MR, including this placeholder
+            // (the pool replaces the coinbase and must pay to a P2MR script as well).
+            scriptDummy = CScript() << OP_2 << std::vector<unsigned char>(32, 0);
+        }
         pblocktemplate = BlockAssembler{active_chainstate, &mempool}.CreateNewBlock(scriptDummy);
         if (!pblocktemplate)
             throw JSONRPCError(RPC_OUT_OF_MEMORY, "Out of memory");
@@ -958,6 +969,15 @@ static RPCHelpMan getblocktemplate()
     const auto& mweb_block = pblocktemplate->block.mweb_block;
     if (!mweb_block.IsNull()) {
         result.pushKV("mweb", HexStr(mweb_block.m_block->Serialized()));
+    }
+
+    // BTCOIL-PQ-001: tell pool software that builds its own coinbase what the stage of this block requires.
+    if (consensusParams.PQHeight != std::numeric_limits<int>::max()) {
+        result.pushKV("pq_p2mr_active", consensusParams.IsPQActive(pindexPrev->nHeight + 1));
+        result.pushKV("pq_coinbase_must_be_p2mr", consensusParams.IsPQPhaseA(pindexPrev->nHeight + 1));
+        result.pushKV("pq_height", consensusParams.PQHeight);
+        result.pushKV("pq_phase_a_height", consensusParams.PQPhaseAHeight);
+        result.pushKV("pq_ec_off_height", consensusParams.PQECOffHeight);
     }
 
     return result;

@@ -7,7 +7,11 @@
 On mainnet, pools mined hours-old work because nothing changed in the mempool.
 The block then carried the time at which the work was first created, and ASERT
 lowered the difficulty one block late. Work must not change more often than
-needed: YIIMP submits the newest hash with a proof for an older one."""
+needed: YIIMP submits the newest hash with a proof for an older one.
+
+Where the ASERT half-life is shorter than 20 minutes (testnet: 2 minutes), work is
+renewed after one half-life, but not more often than the block interval. Older
+work can still be submitted while the tip does not change."""
 import os
 import sys
 
@@ -18,6 +22,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 from activation_regtest import solve_aux  # noqa: E402
 
 ACTIVATION = 432
+SHORT_HALF_LIFE = 600  # above regtest's 6-minute block interval, below 20 minutes
 
 
 class AuxpowWorkTimeTest(BitcoinOilTestFramework):
@@ -26,21 +31,27 @@ class AuxpowWorkTimeTest(BitcoinOilTestFramework):
 
     def set_test_params(self):
         self.setup_clean_chain = True
-        self.num_nodes = 1
-        self.extra_args = [[f'-asertheight={ACTIVATION}']]  # MWEB activates there as well
+        self.num_nodes = 2
+        # MWEB activates at the ASERT height as well. The second node is a chain of its own with a short half-life.
+        self.extra_args = [[f'-asertheight={ACTIVATION}'],
+                           [f'-asertheight={ACTIVATION}', f'-aserthalflife={SHORT_HALF_LIFE}']]
+
+    def setup_network(self):
+        self.setup_nodes()  # not connected: the two nodes have different difficulty rules
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
 
-    def submit(self, work):
+    def submit(self, work, node=None):
+        node = node or self.nodes[0]
         proof = solve_aux(work['hash'], int.from_bytes(bytes.fromhex(work['_target']), 'little'))
-        assert_equal(self.nodes[0].submitauxblock(work['hash'], proof), True)
-        return self.nodes[0].getblockheader(work['hash'])['time']
+        assert_equal(node.submitauxblock(work['hash'], proof), True)
+        return node.getblockheader(work['hash'])['time']
 
     def run_test(self):
         node = self.nodes[0]
         addr, addr2 = node.getnewaddress(), node.getnewaddress()
-        self.generate(node, ACTIVATION + 2)
+        self.generate(node, ACTIVATION + 2, sync_fun=self.no_op)
         now = node.getblockheader(node.getbestblockhash())['time'] + 100
         node.setmocktime(now)
 
@@ -101,6 +112,65 @@ class AuxpowWorkTimeTest(BitcoinOilTestFramework):
         self.log.info("Work for the old tip is dropped")
         node.createauxblock(addr)
         assert_raises_rpc_error(-8, "block hash unknown", node.submitauxblock, new['hash'], '00')
+
+        self.test_short_half_life()
+
+    def test_short_half_life(self):
+        node = self.nodes[1]
+        addr, addr2 = node.getnewaddress(), node.getnewaddress()
+
+        self.log.info("Short half-life, before ASERT: still 20 minutes")
+        self.generate(node, 10, sync_fun=self.no_op)
+        now = node.getblockheader(node.getbestblockhash())['time'] + 100
+        node.setmocktime(now)
+        work = node.createauxblock(addr)
+        node.setmocktime(now + 1200)
+        assert_equal(node.createauxblock(addr)['hash'], work['hash'])
+        node.setmocktime(now + 1201)
+        assert node.createauxblock(addr)['hash'] != work['hash']
+        node.setmocktime(0)
+
+        self.log.info("Short half-life, with ASERT: work is renewed after one half-life")
+        self.generate(node, ACTIVATION + 2 - node.getblockcount(), sync_fun=self.no_op)
+        now = node.getblockheader(node.getbestblockhash())['time'] + 100
+        node.setmocktime(now)
+        work = node.createauxblock(addr)
+        node.setmocktime(now + 30)
+        other = node.createauxblock(addr2)
+        g1 = node.getauxblock()['hash']
+        for wait in (30, 361, SHORT_HALF_LIFE):
+            node.setmocktime(now + wait)
+            assert_equal(node.createauxblock(addr)['hash'], work['hash'])
+            assert_equal(node.createauxblock(addr2)['hash'], other['hash'])
+        node.setmocktime(now + SHORT_HALF_LIFE + 1)
+        new = node.createauxblock(addr)
+        assert new['hash'] != work['hash']
+        assert_equal(new['bits'], work['bits'])
+        assert_equal(new['previousblockhash'], work['previousblockhash'])
+        assert_equal(node.createauxblock(addr2)['hash'], other['hash'])  # 30 s younger
+        node.setmocktime(now + SHORT_HALF_LIFE + 31)
+        assert node.createauxblock(addr2)['hash'] != other['hash']
+        assert node.getauxblock()['hash'] != g1
+        assert_equal(node.createauxblock(addr)['hash'], new['hash'])
+
+        self.log.info("Short half-life: every piece of older work can be submitted until the tip changes")
+        now += 10 * SHORT_HALF_LIFE
+        node.setmocktime(now)
+        newest = node.createauxblock(addr)
+        assert newest['hash'] not in (work['hash'], new['hash'])
+        tip = node.getbestblockhash()
+        # A proof for the oldest hash, as a stratum server whose parent job is not rebuilt yet submits it.
+        assert_equal(self.submit(work, node), now - 10 * SHORT_HALF_LIFE)
+        assert_equal(node.getbestblockhash(), work['hash'])
+        assert_equal(node.getblockheader(work['hash'])['previousblockhash'], tip)
+
+        self.log.info("Short half-life: a block found after a long wait carries a recent time")
+        now += 5000
+        node.setmocktime(now)
+        fresh = node.createauxblock(addr)
+        assert_equal(self.submit(fresh, node), now)
+        node.createauxblock(addr)
+        assert_raises_rpc_error(-8, "block hash unknown", node.submitauxblock, newest['hash'], '00')
 
 
 if __name__ == '__main__':

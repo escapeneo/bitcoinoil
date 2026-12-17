@@ -525,6 +525,12 @@ public:
         const int height{WITH_LOCK(::cs_main, return chainman().ActiveChain().Height())};
         return height >= 0 ? std::optional{height} : std::nullopt;
     }
+    std::optional<int> getBestHeaderHeight() override
+    {
+        LOCK(::cs_main);
+        if (const CBlockIndex* best_header{chainman().m_best_header}) return best_header->nHeight;
+        return std::nullopt;
+    }
     uint256 getBlockHash(int height) override
     {
         LOCK(::cs_main);

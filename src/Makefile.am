@@ -271,6 +271,7 @@ BITCOINOIL_CORE_H = \
   script/miniscript.h \
   script/pubkeyprovider.h \
   script/sigcache.h \
+  script/p2mr.h \
   script/sign.h \
   script/signingprovider.h \
   script/standard.h \
@@ -358,6 +359,7 @@ BITCOINOIL_CORE_H = \
   wallet/rpc/util.h \
   wallet/rpc/wallet.h \
   wallet/salvage.h \
+  wallet/pqscriptpubkeyman.h \
   wallet/scriptpubkeyman.h \
   wallet/spend.h \
   wallet/sqlite.h \
@@ -538,6 +540,7 @@ libbitcoinoil_wallet_a_SOURCES = \
   wallet/rpc/transactions.cpp \
   wallet/rpc/util.cpp \
   wallet/rpc/wallet.cpp \
+  wallet/pqscriptpubkeyman.cpp \
   wallet/scriptpubkeyman.cpp \
   wallet/spend.cpp \
   wallet/transaction.cpp \
@@ -577,6 +580,18 @@ crypto_libbitcoinoil_crypto_base_la_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS) -stat
 crypto_libbitcoinoil_crypto_base_la_LDFLAGS = $(AM_LDFLAGS) -static
 
 crypto_libbitcoinoil_crypto_base_la_SOURCES = \
+  crypto/slhdsa.cpp \
+  crypto/slhdsa.h \
+  crypto/slhdsa/plat_local.h \
+  crypto/slhdsa/sha2_256.c \
+  crypto/slhdsa/sha2_512.c \
+  crypto/slhdsa/sha2_api.h \
+  crypto/slhdsa/slh_adrs.h \
+  crypto/slhdsa/slh_dsa.c \
+  crypto/slhdsa/slh_dsa.h \
+  crypto/slhdsa/slh_param.h \
+  crypto/slhdsa/slh_sha2.c \
+  crypto/slhdsa/slh_var.h \
   crypto/aes.cpp \
   crypto/aes.h \
   crypto/chacha_poly_aead.h \
@@ -777,6 +792,7 @@ libbitcoinoil_common_a_SOURCES = \
   script/address.cpp \
   script/descriptor.cpp \
   script/miniscript.cpp \
+  script/p2mr.cpp \
   script/sign.cpp \
   script/signingprovider.cpp \
   script/standard.cpp \
@@ -1134,6 +1150,7 @@ CLEANFILES += zmq/*.gcda zmq/*.gcno
 CLEANFILES += obj/build.h
 
 EXTRA_DIST = $(CTAES_DIST)
+EXTRA_DIST += crypto/slhdsa/LICENSE crypto/slhdsa/README.md
 
 
 config/bitcoinoil-config.h: config/stamp-h1

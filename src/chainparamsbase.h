@@ -5,6 +5,7 @@
 #ifndef BITCOINOIL_CHAINPARAMSBASE_H
 #define BITCOINOIL_CHAINPARAMSBASE_H
 
+#include <cstdint>
 #include <memory>
 #include <string>
 

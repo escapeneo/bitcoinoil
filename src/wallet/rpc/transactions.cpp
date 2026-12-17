@@ -7,6 +7,7 @@
 #include <policy/rbf.h>
 #include <rpc/util.h>
 #include <util/vector.h>
+#include <wallet/pqscriptpubkeyman.h>
 #include <wallet/receive.h>
 #include <wallet/rpc/util.h>
 #include <wallet/txlist.h>
@@ -1044,6 +1045,11 @@ RPCHelpMan rescanblockchain()
         }
 
         CHECK_NONFATAL(pwallet->chain().findAncestorByHeight(pwallet->GetLastBlockHash(), start_height, FoundBlock().hash(start_block)));
+
+        // BTCOIL-PQ-001: the wallet is unlocked now, so post-quantum keys can be derived ahead of the last used
+        // one. A wallet restored while locked could not do this; the rescan extends them further as it finds
+        // used addresses.
+        if (PQScriptPubKeyMan* pq = pwallet->GetPQScriptPubKeyMan(); pq && pq->IsSetUp()) pq->TopUp();
     }
 
     CWallet::ScanResult result =

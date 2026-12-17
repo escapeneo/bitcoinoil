@@ -128,6 +128,9 @@ static void ValidateCheckInputsForAllFlags(const CTransaction &tx, uint32_t fail
 
         // Randomly selects flag combinations
         uint32_t test_flags = (uint32_t) insecure_rand.randrange((SCRIPT_VERIFY_END_MARKER - 1) << 1);
+        // BTCO: SCRIPT_VERIFY_NO_EC deliberately invalidates every secp256k1 signature; it is tested
+        // separately (p2mr_tests/no_ec_flag, validation_pq_tests) and excluded from this soft-fork property check.
+        test_flags &= ~static_cast<uint32_t>(SCRIPT_VERIFY_NO_EC);
 
         // Filter out incompatible flag choices
         if ((test_flags & SCRIPT_VERIFY_CLEANSTACK)) {

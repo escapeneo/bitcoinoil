@@ -34,6 +34,7 @@
 
 #include <QDebug>
 #include <QMessageBox>
+#include <QSettings>
 #include <QSet>
 #include <QTimer>
 
@@ -227,9 +228,8 @@ WalletModel::SendCoinsReturn WalletModel::prepareTransaction(WalletModelTransact
             {
                 return SendCoinsReturn(AmountWithFeeExceedsBalance);
             }
-            Q_EMIT message(tr("Send Coins"), QString::fromStdString(util::ErrorString(res).translated),
-                CClientUIInterface::MSG_ERROR);
-            return TransactionCreationFailed;
+            // The reason travels with the status, so the dialog always shows it next to the failure.
+            return SendCoinsReturn(TransactionCreationFailed, QString::fromStdString(util::ErrorString(res).translated));
         }
 
         // Reject absurdly high fee. (This can never happen because the
@@ -584,6 +584,20 @@ bool WalletModel::displayAddress(std::string sAddress) const
 bool WalletModel::isWalletEnabled()
 {
    return !gArgs.GetBoolArg("-disablewallet", DEFAULT_DISABLE_WALLET);
+}
+
+void WalletModel::warnPQBackupOnce(QWidget* parent)
+{
+    if (!m_wallet->hasPQKeys()) return;
+    QSettings settings;
+    const QString key = QStringLiteral("PQBackupWarned/") + getWalletName();
+    if (settings.value(key, false).toBool()) return;
+    settings.setValue(key, true);
+    QMessageBox::warning(parent, tr("Back up this wallet again"),
+        tr("This wallet now holds post-quantum keys.\n\n"
+           "They come from a new random secret that is NOT derived from your recovery phrase, seed or master key, and backups made before now do not contain them. "
+           "Coins sent to this wallet's new addresses, including change from your own payments, can only be recovered from a backup made from now on.\n\n"
+           "Use File > Backup Wallet now and keep the new backup file safe."));
 }
 
 QString WalletModel::getWalletName() const

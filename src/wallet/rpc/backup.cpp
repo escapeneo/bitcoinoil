@@ -13,12 +13,15 @@
 #include <script/descriptor.h>
 #include <script/script.h>
 #include <script/standard.h>
+#include <support/cleanse.h>
 #include <sync.h>
 #include <uint256.h>
 #include <util/bip32.h>
 #include <util/fs.h>
+#include <util/strencodings.h>
 #include <util/time.h>
 #include <util/translation.h>
+#include <wallet/pqscriptpubkeyman.h>
 #include <wallet/rpc/util.h>
 #include <wallet/wallet.h>
 
@@ -110,6 +113,134 @@ static void EnsureBlockDataFromTime(const CWallet& wallet, int64_t timestamp)
     if (found && !chain.hasBlocks(tip_hash, height)) {
         throw JSONRPCError(RPC_WALLET_ERROR, strprintf("Pruned blocks from height %d required to import keys. Use RPC call getblockchaininfo to determine your pruned height.", height));
     }
+}
+
+/** BTCOIL-PQ-001: the post-quantum secret is random, not derived from the wallet's seed, and has no descriptor. */
+static const std::string PQ_BACKUP_WARNING{"This wallet holds post-quantum (P2MR) keys. Their secret is random, not derived from the wallet's seed or master key, and has no descriptor: listdescriptors, the HD seed and backups made before the keys were created do not contain it. Back it up with backupwallet (a new backup) or exportpqsecret."};
+
+const std::string& PQBackupWarning() { return PQ_BACKUP_WARNING; }
+
+RPCHelpMan exportpqsecret()
+{
+    return RPCHelpMan{"exportpqsecret",
+        "\nReveal the post-quantum (P2MR) secret of this wallet, with the next address index of each account.\n"
+        "Every post-quantum key of the wallet is derived from this secret. Anyone who has it can spend the wallet's P2MR coins:\n"
+        "keep it as safe as the wallet file. Restore it into a new wallet with importpqsecret." +
+        HELP_REQUIRING_PASSPHRASE,
+        {},
+        RPCResult{RPCResult::Type::OBJ, "", "", {
+            {RPCResult::Type::STR_HEX, "secret", "The 32-byte post-quantum secret"},
+            {RPCResult::Type::STR_HEX, "check_pubkey", "The SLH-DSA public key of the first receiving key, which identifies the secret"},
+            {RPCResult::Type::NUM, "receive_index", "The next receiving address index"},
+            {RPCResult::Type::NUM, "change_index", "The next change address index"},
+            {RPCResult::Type::STR_HEX, "fingerprint", "First 4 bytes of the hash of check_pubkey. Give it to importpqsecret so that a mistyped or wrong secret is refused"},
+        }},
+        RPCExamples{HelpExampleCli("exportpqsecret", "") + HelpExampleRpc("exportpqsecret", "")},
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
+{
+    const std::shared_ptr<const CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    if (!pwallet) return UniValue::VNULL;
+    LOCK(pwallet->cs_wallet);
+    EnsureWalletIsUnlocked(*pwallet);
+    const PQScriptPubKeyMan* pq = pwallet->GetPQScriptPubKeyMan();
+    if (!pq || !pq->IsSetUp()) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "This wallet has no post-quantum keys");
+    }
+    CKeyingMaterial secret;
+    slhdsa::PublicKey check;
+    uint32_t next_receive{0}, next_change{0};
+    if (!pq->ExportSecret(secret, check, next_receive, next_change)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Could not read the post-quantum secret, or it does not match its check key (the wallet file may be corrupt: see the log)");
+    }
+    UniValue obj(UniValue::VOBJ);
+    obj.pushKV("secret", HexStr(secret));
+    obj.pushKV("check_pubkey", HexStr(check));
+    obj.pushKV("receive_index", (uint64_t)next_receive);
+    obj.pushKV("change_index", (uint64_t)next_change);
+    obj.pushKV("fingerprint", PQScriptPubKeyMan::FingerprintOfCheckKey(check));
+    return obj;
+},
+    };
+}
+
+RPCHelpMan importpqsecret()
+{
+    return RPCHelpMan{"importpqsecret",
+        "\nImport a post-quantum (P2MR) secret exported with exportpqsecret, then rescan the blockchain.\n"
+        "Into a wallet without post-quantum keys (at any time), or into the wallet that already holds this same secret\n"
+        "(then only the next address indexes move forward). A different secret that was never used is replaced only while\n"
+        "the next block is below the post-quantum activation height (and the node is not syncing); after that, only with\n"
+        "replace_unused=true (no copy of this wallet may ever have handed out one of its addresses).\n"
+        "The rescan derives keys ahead as it finds used addresses.\n"
+        "One import derives at most " + ToString(PQScriptPubKeyMan::MAX_IMPORT_NEW_KEYS) + " keys per account (the next indexes may be at most that much above\n"
+        "the wallet's current ones); each key takes tens of milliseconds to derive." +
+        HELP_REQUIRING_PASSPHRASE,
+        {
+            {"secret", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The 32-byte post-quantum secret, in hex"},
+            {"receive_index", RPCArg::Type::NUM, RPCArg::Default{0}, "The next receiving address index, from exportpqsecret"},
+            {"change_index", RPCArg::Type::NUM, RPCArg::Default{0}, "The next change address index, from exportpqsecret"},
+            {"rescan", RPCArg::Type::BOOL, RPCArg::Default{true}, "Rescan the blockchain for coins of the imported keys"},
+            {"fingerprint", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "The fingerprint from exportpqsecret (8 hex characters). If given, a secret with another fingerprint is refused"},
+            {"replace_unused", RPCArg::Type::BOOL, RPCArg::Default{false}, "From activation on, replace a different post-quantum secret of this wallet that was never used (both next indexes 0, no key seen on chain). Only if no copy of this wallet ever handed out a post-quantum address: coins sent to such an address would be lost to this wallet. Before activation such a secret is replaced without it"},
+        },
+        RPCResult{RPCResult::Type::NONE, "", ""},
+        RPCExamples{HelpExampleCli("importpqsecret", "\"<secret>\" 12 5") + HelpExampleCli("importpqsecret", "\"<secret>\" 12 5 true \"<fingerprint>\"") + HelpExampleRpc("importpqsecret", "\"<secret>\", 12, 5")},
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
+{
+    std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
+    if (!pwallet) return UniValue::VNULL;
+    if (pwallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Cannot import private keys to a wallet with private keys disabled");
+    }
+    const bool rescan{request.params[3].isNull() ? true : request.params[3].get_bool()};
+    const auto parse_index = [&](const UniValue& v) -> uint32_t {
+        if (v.isNull()) return 0;
+        const int64_t n = v.getInt<int64_t>();
+        // Every counter the wallet can reach (see PQScriptPubKeyMan::MAX_NEXT_INDEX), and nothing above it.
+        if (n < 0 || n > PQScriptPubKeyMan::MAX_NEXT_INDEX) throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Invalid address index (0 to %u)", PQScriptPubKeyMan::MAX_NEXT_INDEX));
+        return static_cast<uint32_t>(n);
+    };
+    const uint32_t next_receive = parse_index(request.params[1]);
+    const uint32_t next_change = parse_index(request.params[2]);
+    if (!IsHex(request.params[0].get_str())) throw JSONRPCError(RPC_INVALID_PARAMETER, "The secret must be hex");
+    std::vector<unsigned char> bytes = ParseHex(request.params[0].get_str());
+    CKeyingMaterial secret(bytes.begin(), bytes.end());
+    memory_cleanse(bytes.data(), bytes.size());
+    if (!request.params[4].isNull()) {
+        const std::string expected{ToLower(request.params[4].get_str())};
+        if (expected.size() != 8 || !IsHex(expected)) throw JSONRPCError(RPC_INVALID_PARAMETER, "The fingerprint must be 8 hex characters");
+        const auto actual{PQScriptPubKeyMan::Fingerprint(secret)};
+        if (!actual) throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid post-quantum secret");
+        if (*actual != expected) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("This secret has fingerprint %s, not %s: it is mistyped or belongs to another wallet", *actual, expected));
+        }
+    }
+
+    WalletRescanReserver reserver(*pwallet);
+    {
+        LOCK(pwallet->cs_wallet);
+        EnsureWalletIsUnlocked(*pwallet);
+        if (rescan && pwallet->chain().havePruned()) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Rescan is disabled when blocks are pruned");
+        }
+        if (rescan && !reserver.reserve()) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Wallet is currently rescanning. Abort existing rescan or wait.");
+        }
+        const bool replace_unused{!request.params[5].isNull() && request.params[5].get_bool()};
+        if (const auto error = pwallet->ImportPQSecret(secret, next_receive, next_change, replace_unused)) {
+            throw JSONRPCError(RPC_WALLET_ERROR, error->original);
+        }
+    }
+    if (rescan) {
+        RescanWallet(*pwallet, reserver);
+        const PQScriptPubKeyMan* pq = pwallet->GetPQScriptPubKeyMan();
+        if (pq && pq->RescanNeeded()) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "The secret was imported, but the wallet was locked during the rescan and could not derive keys after the used addresses it found: coins may be missing. Unlock the wallet and run rescanblockchain.");
+        }
+    }
+    return UniValue::VNULL;
+},
+    };
 }
 
 RPCHelpMan importprivkey()
@@ -715,6 +846,10 @@ RPCHelpMan dumpwallet()
     if (!pwallet) return UniValue::VNULL;
 
     const CWallet& wallet = *pwallet;
+    // BTCOIL-PQ-001: say where the post-quantum secret is, since this command cannot write it here.
+    if (!wallet.GetLegacyScriptPubKeyMan() && wallet.IsWalletFlagSet(WALLET_FLAG_PQ_KEYS)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Only legacy wallets are supported by this command. " + PQ_BACKUP_WARNING);
+    }
     const LegacyScriptPubKeyMan& spk_man = EnsureConstLegacyScriptPubKeyMan(wallet);
 
     // Make sure the results are valid at least up to the most recent block
@@ -781,6 +916,18 @@ RPCHelpMan dumpwallet()
             masterKey.SetSeed(seed);
 
             file << "# extended private masterkey: " << EncodeExtKey(masterKey) << "\n\n";
+        }
+    }
+    // BTCOIL-PQ-001: the post-quantum secret is not derived from the master key. importwallet does not read
+    // this line; restore it with importpqsecret.
+    if (const PQScriptPubKeyMan* pq = wallet.GetPQScriptPubKeyMan(); pq && pq->IsSetUp()) {
+        CKeyingMaterial pq_secret;
+        slhdsa::PublicKey pq_check;
+        uint32_t next_receive{0}, next_change{0};
+        if (pq->ExportSecret(pq_secret, pq_check, next_receive, next_change)) {
+            file << "# post-quantum (P2MR) secret, restore with: importpqsecret " << HexStr(pq_secret) << " " << next_receive << " " << next_change << " true " << PQScriptPubKeyMan::FingerprintOfCheckKey(pq_check) << "\n\n";
+        } else {
+            file << "# WARNING: this wallet holds post-quantum (P2MR) keys whose secret could not be written here. Use exportpqsecret.\n\n";
         }
     }
     for (std::vector<std::pair<int64_t, CKeyID> >::const_iterator it = vKeyBirth.begin(); it != vKeyBirth.end(); it++) {
@@ -1771,7 +1918,8 @@ RPCHelpMan listdescriptors()
                     {RPCResult::Type::NUM, "next", /*optional=*/true, "Same as next_index field. Kept for compatibility reason."},
                     {RPCResult::Type::NUM, "next_index", /*optional=*/true, "The next index to generate addresses from; defined only for ranged descriptors"},
                 }},
-            }}
+            }},
+            {RPCResult::Type::STR, "warning", /*optional=*/true, "(only if the wallet holds post-quantum keys) the post-quantum (P2MR) keys are not restored from these descriptors: back them up with exportpqsecret or backupwallet"},
         }},
         RPCExamples{
             HelpExampleCli("listdescriptors", "") + HelpExampleRpc("listdescriptors", "")
@@ -1806,6 +1954,8 @@ RPCHelpMan listdescriptors()
 
     std::vector<WalletDescInfo> wallet_descriptors;
     for (const auto& spk_man : wallet->GetAllScriptPubKeyMans()) {
+        // Post-quantum keys (BTCOIL-PQ-001) have no descriptor; they are part of the wallet file backup.
+        if (dynamic_cast<PQScriptPubKeyMan*>(spk_man)) continue;
         const auto desc_spk_man = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man);
         if (!desc_spk_man) {
             throw JSONRPCError(RPC_WALLET_ERROR, "Unexpected ScriptPubKey manager type.");
@@ -1861,6 +2011,8 @@ RPCHelpMan listdescriptors()
     UniValue response(UniValue::VOBJ);
     response.pushKV("wallet_name", wallet->GetName());
     response.pushKV("descriptors", descriptors);
+    // BTCOIL-PQ-001: never let this look like a complete backup when it is not.
+    if (wallet->IsWalletFlagSet(WALLET_FLAG_PQ_KEYS)) response.pushKV("warning", PQ_BACKUP_WARNING);
 
     return response;
 },
@@ -1948,6 +2100,12 @@ RPCHelpMan restorewallet()
     const std::shared_ptr<CWallet> wallet = RestoreWallet(context, backup_file, wallet_name, load_on_start, status, error, warnings);
 
     HandleWalletError(wallet, status, error);
+
+    // BTCOIL-PQ-001: post-quantum keys are only derived ahead (and so found by the rescan) while the secret can
+    // be read. An encrypted wallet is locked while it is restored.
+    if (const PQScriptPubKeyMan* pq = WITH_LOCK(wallet->cs_wallet, return wallet->GetPQScriptPubKeyMan()); pq && pq->IsSetUp() && (wallet->IsLocked() || pq->TopUpBlockedByLock())) {
+        warnings.push_back(strprintf(_("This wallet is locked, so no post-quantum keys beyond the %u after the last used one in the backup could be derived during the rescan. Coins sent to later post-quantum addresses may be missing: unlock the wallet and run rescanblockchain."), pq->GetLookahead()));
+    }
 
     UniValue obj(UniValue::VOBJ);
     obj.pushKV("name", wallet->GetName());

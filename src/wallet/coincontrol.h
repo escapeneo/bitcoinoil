@@ -38,6 +38,9 @@ public:
     //! If true, the selection process can add extra unselected inputs from the wallet
     //! while requires all selected inputs be used
     bool m_allow_other_inputs = true;
+    //! BTCOIL-PQ-001: allow MWEB coins to be spent during the MWEB exit window (PQHeight up to the classical
+    //! switch-off). Only set by exitmweb, which pegs every MWEB coin out to one P2MR address.
+    bool m_pq_mweb_exit = false;
     //! Includes watch only addresses which are solvable
     bool fAllowWatchOnly = false;
     //! Override automatic min/max checks on fee, m_feerate must be set if true

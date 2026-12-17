@@ -440,20 +440,46 @@ bool CachedTxIsTrusted(const CWallet& wallet, const CWalletTx& wtx)
     return CachedTxIsTrusted(wallet, wtx, trusted_parents);
 }
 
+/** BTCOIL-PQ-001: the part of CachedTxGetAvailableCredit held in MWEB outputs. */
+static CAmount TxGetAvailableMWEBCredit(const CWallet& wallet, const CWalletTx& wtx, const isminefilter& filter) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+{
+    if (wallet.IsTxImmature(wtx)) return 0;
+    const bool allow_used_addresses = (filter & ISMINE_USED) || !wallet.IsWalletFlagSet(WALLET_FLAG_AVOID_REUSE);
+    CAmount credit{0};
+    for (const AnyOutputID& output_id : wtx.GetOutputIDs(OutputIdMode::WALLET_OUTPUTS)) {
+        if (!output_id.IsMWEB() || IsFrozenMWEBOutput(output_id.ToMWEB())) continue;
+        if (!wallet.IsSpent(output_id) && (allow_used_addresses || !wallet.IsSpentKey(wtx, output_id))) {
+            credit += OutputGetCredit(wallet, wtx, output_id, filter);
+        }
+    }
+    return credit;
+}
+
 Balance GetBalance(const CWallet& wallet, const int min_depth, bool avoid_reuse)
 {
     Balance ret;
     isminefilter reuse_filter = avoid_reuse ? ISMINE_NO : ISMINE_USED;
     {
         LOCK(wallet.cs_wallet);
+        // BTCOIL-PQ-001: from PQHeight MWEB coins cannot be spent normally: during the exit window they can only be
+        // pegged out (exitmweb), after the switch-off they are frozen. Report them apart from the other balances.
+        const bool mweb_paused{wallet.IsPQActive()};
+        const bool mweb_frozen{wallet.IsPQECOff()};
         std::set<uint256> trusted_parents;
         for (const auto& entry : wallet.mapWallet)
         {
             const CWalletTx& wtx = entry.second;
             const bool is_trusted{CachedTxIsTrusted(wallet, wtx, trusted_parents)};
             const int tx_depth{wallet.GetTxDepthInMainChain(wtx)};
-            const CAmount tx_credit_mine{CachedTxGetAvailableCredit(wallet, wtx, ISMINE_SPENDABLE | reuse_filter)};
+            CAmount tx_credit_mine{CachedTxGetAvailableCredit(wallet, wtx, ISMINE_SPENDABLE | reuse_filter)};
             const CAmount tx_credit_watchonly{CachedTxGetAvailableCredit(wallet, wtx, ISMINE_WATCH_ONLY | reuse_filter)};
+            if (mweb_paused) {
+                const CAmount mweb_credit{std::min(tx_credit_mine, TxGetAvailableMWEBCredit(wallet, wtx, ISMINE_SPENDABLE | reuse_filter))};
+                if (mweb_credit > 0 && ((is_trusted && tx_depth >= min_depth) || (!is_trusted && tx_depth == 0 && wtx.InMempool()))) {
+                    (mweb_frozen ? ret.m_mine_frozen : ret.m_mine_mweb_exit) += mweb_credit;
+                }
+                tx_credit_mine -= mweb_credit;
+            }
             if (is_trusted && tx_depth >= min_depth) {
                 ret.m_mine_trusted += tx_credit_mine;
                 ret.m_watchonly_trusted += tx_credit_watchonly;
@@ -464,6 +490,55 @@ Balance GetBalance(const CWallet& wallet, const int min_depth, bool avoid_reuse)
             }
             ret.m_mine_immature += CachedTxGetImmatureCredit(wallet, wtx, ISMINE_SPENDABLE);
             ret.m_watchonly_immature += CachedTxGetImmatureCredit(wallet, wtx, ISMINE_WATCH_ONLY);
+        }
+
+        // BTCOIL-PQ-001: classical coins have to be migrated before the EC switch-off and are frozen by it.
+        // Nothing to report before the upgrade is active. Ported from the Shibacoin post-quantum work.
+        if (wallet.IsPQActive()) {
+            const Consensus::Params& params = Params().GetConsensus();
+            const bool ec_off = wallet.IsPQECOff();
+            if (params.PQECOffHeight != std::numeric_limits<int>::max()) {
+                ret.m_pq_ec_off_height = params.PQECOffHeight;
+                ret.m_pq_blocks_left = ec_off ? 0 : params.PQECOffHeight - (wallet.GetLastBlockHeight() + 1);
+            }
+            // classical_*: every confirmed classical coin (what is reported as classical or frozen).
+            // in_trusted_*: the part that the loop above counted in the trusted balances, which used the
+            // caller's min_depth and avoid_reuse; only that part can be taken out of them.
+            CAmount classical_trusted{0}, classical_immature{0}, in_trusted_mine{0};
+            CAmount watch_trusted{0}, watch_immature{0}, in_trusted_watch{0};
+            const bool skip_used{avoid_reuse && wallet.IsWalletFlagSet(WALLET_FLAG_AVOID_REUSE)};
+            for (const auto& [txid, wtx] : wallet.mapWallet) {
+                const int depth{wallet.GetTxDepthInMainChain(wtx)};
+                if (depth < 1) continue;
+                const bool immature = wallet.IsTxImmature(wtx);
+                const bool counted_as_trusted{!immature && depth >= min_depth && CachedTxIsTrusted(wallet, wtx, trusted_parents)};
+                for (unsigned int i = 0; i < wtx.tx->vout.size(); ++i) {
+                    const CTxOut& out = wtx.tx->vout[i];
+                    if (out.scriptPubKey.IsPayToMerkleRoot()) continue;
+                    const AnyOutputID output_id{COutPoint(wtx.GetHash(), i)};
+                    const isminetype mine{wallet.IsMine(output_id)};
+                    if (!(mine & ISMINE_ALL) || wallet.IsSpent(output_id)) continue;
+                    const bool in_trusted{counted_as_trusted && !(skip_used && wallet.IsSpentKey(wtx, output_id))};
+                    if (mine & ISMINE_SPENDABLE) {
+                        (immature ? classical_immature : classical_trusted) += out.nValue;
+                        if (in_trusted) in_trusted_mine += out.nValue;
+                    } else {
+                        (immature ? watch_immature : watch_trusted) += out.nValue;
+                        if (in_trusted) in_trusted_watch += out.nValue;
+                    }
+                }
+            }
+            if (ec_off) {
+                ret.m_mine_frozen += classical_trusted + classical_immature;
+                ret.m_mine_trusted -= std::min(ret.m_mine_trusted, in_trusted_mine);
+                ret.m_mine_immature -= std::min(ret.m_mine_immature, classical_immature);
+                ret.m_watchonly_frozen += watch_trusted + watch_immature;
+                ret.m_watchonly_trusted -= std::min(ret.m_watchonly_trusted, in_trusted_watch);
+                ret.m_watchonly_immature -= std::min(ret.m_watchonly_immature, watch_immature);
+            } else {
+                ret.m_mine_classical = classical_trusted + classical_immature;
+                ret.m_mine_classical_immature = classical_immature;
+            }
         }
     }
     return ret;

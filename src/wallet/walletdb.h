@@ -8,6 +8,7 @@
 
 #include <mw/models/wallet/WalletCoin.h>
 #include <script/sign.h>
+#include <wallet/crypter.h>
 #include <wallet/db.h>
 #include <wallet/walletutil.h>
 #include <key.h>
@@ -77,6 +78,14 @@ extern const std::string LOCKED_UTXO;
 extern const std::string MASTER_KEY;
 extern const std::string MINVERSION;
 extern const std::string MWEB_SENDER_KEY_INDEX;
+extern const std::string PQ_CHECK;
+extern const std::string PQ_CSECRET;
+extern const std::string PQ_KEY;
+extern const std::string PQ_KEYSHASH;
+extern const std::string PQ_RESCAN;
+extern const std::string PQ_NEXT;
+extern const std::string PQ_ORIGIN;
+extern const std::string PQ_SECRET;
 extern const std::string MWEB_SPEND_KEY_SCRUB;
 extern const std::string NAME;
 extern const std::string OLD_KEY;
@@ -295,6 +304,18 @@ public:
     bool ErasePool(int64_t nPool);
 
     bool WriteMinVersion(int nVersion);
+
+    //! BTCOIL-PQ-001 post-quantum key records (see PQScriptPubKeyMan).
+    bool WritePQSecret(const CKeyingMaterial& secret);
+    bool WritePQCryptedSecret(const std::vector<unsigned char>& crypted_secret);
+    bool WritePQCheckPubKey(const std::vector<unsigned char>& pubkey);
+    bool WritePQKey(uint32_t account, uint32_t index, const std::vector<unsigned char>& pubkey);
+    bool WritePQNextIndex(uint32_t account, uint32_t next);
+    bool WritePQKeysHash(const uint256& hash);
+    bool WritePQRescan(int32_t from_height);
+    bool ErasePQRescan();
+    bool ErasePQKey(uint32_t account, uint32_t index);
+    bool ErasePQOrigin();
 
     bool WriteDescriptorKey(const uint256& desc_id, const CPubKey& pubkey, const CPrivKey& privkey);
     bool WriteCryptedDescriptorKey(const uint256& desc_id, const CPubKey& pubkey, const std::vector<unsigned char>& secret);

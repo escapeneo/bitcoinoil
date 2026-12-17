@@ -1,4 +1,5 @@
 #include <wallet/reserve.h>
+#include <wallet/pqscriptpubkeyman.h>
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/wallet.h>
 
@@ -10,6 +11,13 @@ util::Result<CTxDestination> ReserveDestination::GetReservedDestination(bool int
     const bool use_internal = internal && (type != OutputType::MWEB || pwallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS));
 
     m_spk_man = pwallet->GetScriptPubKeyMan(type, use_internal);
+    if (type != OutputType::MWEB && pwallet->IsPQActive()) {
+        // BTCOIL-PQ-001: from PQHeight every new receive and change address is post-quantum (P2MR).
+        // The keys may have to be created here, which writes to the wallet (as TopUp below does too).
+        auto pq = const_cast<CWallet*>(pwallet)->GetOrCreatePQScriptPubKeyMan();
+        if (!pq) return util::Error{util::ErrorString(pq)};
+        m_spk_man = *pq;
+    }
     if (!m_spk_man) {
         return util::Error{strprintf(_("Error: No %s addresses available."), FormatOutputType(type))};
     }

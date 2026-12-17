@@ -145,6 +145,10 @@ public:
     void setClientModel(ClientModel* client_model);
 
     QString getWalletName() const;
+
+    //! BTCOIL-PQ-001: once per wallet, after it gained post-quantum keys, tell the user that earlier
+    //! backups do not contain them. Call from the GUI thread after an address was created or coins were sent.
+    void warnPQBackupOnce(QWidget* parent);
     QString getDisplayName() const;
 
     bool isMultiwallet() const;
