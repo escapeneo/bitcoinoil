@@ -4,11 +4,10 @@ This document is for node operators, miners, pools, exchanges and wallet
 users. It describes what the post-quantum upgrade changes, when, and what each
 of them has to do.
 
-**Status: no activation height is set on mainnet.** Until one is, none of the
-consensus rules described here is in force there. The only difference from
-v25.3.3 is a relay policy (see "Known limitations"). Testnet, a private
-rehearsal network, has a fixed short schedule: PQHeight 180, Phase A 190,
-switch-off 295 (see "Testing on testnet").
+**Status: active on mainnet from v25.4.0.** Guard window from block 164,280;
+PQHeight 165,000; Phase A 167,016; classical switch-off 178,440. Testnet, a
+rehearsal network, has a short schedule: PQHeight 180, Phase A 190, switch-off
+295 (see "Testing on testnet").
 
 ## Summary
 

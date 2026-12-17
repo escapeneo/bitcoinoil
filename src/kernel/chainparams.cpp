@@ -123,6 +123,11 @@ public:
         consensus.MWEBHeight = Consensus::MAINNET_ASERT_MWEB_HEIGHT;
         // BTCOIL-PQ-001: the full migration gap after maturity (about 6 days).
         consensus.nPQMinBlocksAfterMaturity = Consensus::Params::PQ_MIN_BLOCKS_AFTER_MATURITY;
+        // BTCOIL-PQ-001 (v25.4.0): post-quantum activation, Phase A 2,016 blocks (about 8 days) later, and the
+        // classical switch-off 13,440 blocks (about 8 weeks) after activation. The guard window starts at 164,280.
+        consensus.PQHeight = 165000;
+        consensus.PQPhaseAHeight = consensus.PQHeight + Consensus::Params::PQ_DEFAULT_PHASE_A_DELAY;
+        consensus.PQECOffHeight = consensus.PQHeight + Consensus::Params::PQ_DEFAULT_EC_OFF_DELAY;
 
         /**
          * The message start string is designed to be unlikely to occur in normal data.

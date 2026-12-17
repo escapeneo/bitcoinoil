@@ -1,24 +1,14 @@
-BitcoinOil Core post-quantum upgrade: release notes (draft)
-===========================================================
+BitcoinOil Core v25.4.0: post-quantum upgrade
+=============================================
 
-This is a draft for a release that has not been made. It describes the
-post-quantum upgrade (BTCOIL-PQ-001) on top of v25.3.3. The full description,
-with what node operators, miners, pools, exchanges and wallet users have to
-do, is in [post-quantum.md](post-quantum.md).
+v25.4.0 activates the post-quantum upgrade (BTCOIL-PQ-001) on mainnet. It is a
+hard fork: every node, miner, pool and exchange must upgrade before block
+164,280, where the guard window starts. The full description, with what node
+operators, miners, pools, exchanges and wallet users have to do, is in
+[post-quantum.md](post-quantum.md).
 
-No activation heights are set
------------------------------
-
-**No activation height is set on mainnet.** None of the consensus rules below
-is in force there, and the node validates blocks as v25.3.3 does. Testnet, a
-private rehearsal network, has a fixed short schedule (PQHeight 180, Phase A
-190, switch-off 295), 1-minute blocks and a 2-minute ASERT half-life, so that
-the whole rehearsal takes about 2 hours 15 minutes; it rehearses the rules,
-not mainnet's timing (see `contrib/pq-testing/TESTNET-REHEARSAL.md`).
-The one difference is a relay policy (see "Relay policy"). The upgrade can be
-tried on regtest with `-pqheight`, `-pqphaseadelay` and `-pqecoffdelay`, or
-with `contrib/pq-testing/pq-regtest-walkthrough.sh`. A later release will set
-the heights. The heights chosen for mainnet:
+Activation heights
+------------------
 
 | Stage | Mainnet height | Expected (UTC, at 6-minute blocks) |
 |---|---|---|
@@ -28,7 +18,10 @@ the heights. The heights chosen for mainnet:
 | Classical switch-off | 178,440 | about 18 February 2027 |
 
 The dates are estimates from block 163,321 on 17 December 2026; only the
-heights count. Miners, pools and exchanges must upgrade before block
+heights count. Testnet, a rehearsal network, has a short schedule (PQHeight
+180, Phase A 190, switch-off 295) with 1-minute blocks; see
+`contrib/pq-testing/TESTNET-REHEARSAL.md`. Regtest takes `-pqheight`,
+`-pqphaseadelay` and `-pqecoffdelay`. Miners, pools and exchanges must upgrade before block
 164,280, where the guard window starts.
 
 New output type
