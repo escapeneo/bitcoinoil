@@ -80,21 +80,28 @@ std::string FormatSubVersion(const std::string& name, int nClientVersion, const 
 
 std::string CopyrightHolders(const std::string& strPrefix)
 {
+    // Turn the year in the prefix into a range that starts at first_year
+    const auto prefix_since = [&strPrefix](const std::string& first_year) {
+        const std::string year{strprintf("%i", COPYRIGHT_YEAR)};
+        std::string prefix{strPrefix};
+        const size_t pos{prefix.find(year)};
+        if (pos != std::string::npos) prefix.replace(pos, year.size(), first_year + "-" + year);
+        return prefix;
+    };
+
     const auto copyright_devs = strprintf(_(COPYRIGHT_HOLDERS).translated, COPYRIGHT_HOLDERS_SUBSTITUTION);
-    std::string strCopyrightHolders = strPrefix + copyright_devs;
+    std::string strCopyrightHolders = prefix_since("2024") + copyright_devs;
 
     // Make sure Bitcoin Core copyright is not removed by accident
     if (copyright_devs.find("Bitcoin Core") == std::string::npos) {
-        std::string strYear = strPrefix;
-        strYear.replace(strYear.find("2024"), sizeof("2024")-1, "2009-2024");
-        strCopyrightHolders += "\n" + strYear + "The Bitcoin Core developers";
+        strCopyrightHolders += "\n" + prefix_since("2009") + "The Bitcoin Core developers";
     }
     return strCopyrightHolders;
 }
 
 std::string LicenseInfo()
 {
-    const std::string URL_SOURCE_CODE = "<https://github.com/bitcoinoil-project/bitcoinoil>";
+    const std::string URL_SOURCE_CODE = "<https://github.com/escapeneo/bitcoinoil>";
 
     return CopyrightHolders(strprintf(_("Copyright (C) %i").translated, COPYRIGHT_YEAR) + " ") + "\n" +
            "\n" +
